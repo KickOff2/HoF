@@ -611,12 +611,46 @@ function evoHome(ms){
 function ko2HomePlayer(p){ko2Go('evoV2','cards');const el=[...document.querySelectorAll('[data-home-player]')].find(x=>x.dataset.homePlayer===p);if(el){el.classList.add('v59-focus');el.scrollIntoView({block:'center',behavior:'smooth'})}}
 function ko2HomeMatch(d){window.e4tour=d.tour;window.e4year=d.year;ko2Go('evoV4','report');const select=document.getElementById('e4tour');if(select?.value!==d.tour)return;const list=document.getElementById('e4matchlist');if(list.hidden)document.getElementById('e4matches').click();const row=[...list.querySelectorAll('[data-match-id]')].find(x=>x.dataset.matchId===d.match);if(row){row.classList.add('v59-focus');row.scrollIntoView({block:'center',behavior:'smooth'})}}
 function evoHomeRecent(){const ts=db.tournaments.filter(t=>t.isTest!==true&&db.matches.some(m=>m.tournamentId===t.id&&valid(m))).slice().sort((a,b)=>String(b.date).localeCompare(String(a.date))||String(b.id).localeCompare(String(a.id),'da',{numeric:true}));return '<div class="grid">'+panel('Seneste turneringer',tbl(['Dato','Turnering','Vinder','Referat'],ts.slice(0,5).map(t=>[esc(t.date),esc(t.name||t.id),t.winner?avatar(t.winner)+' '+esc(displayName(t.winner)):'—',`<button data-home-report="${esc(t.id)}" data-home-year="${esc(String(t.date).slice(0,4))}" onclick="window.e4tour=this.dataset.homeReport;window.e4year=this.dataset.homeYear;ko2Go('evoV4','report')">Læs turneringsreferat</button>`])),true)+'</div>'}
+/* Decemberhistorik: beregnes fra de aktuelle, filtrerede officielle data. */
+function ko2DecemberStats(ms,tours,year=''){
+ const included=x=>/^\d{4}-12-\d{2}/.test(String(x.date||''))&&(!year||String(x.date).slice(0,4)===year)&&x.isTest!==true;
+ const testIds=new Set(tours.filter(t=>t.isTest===true).map(t=>t.id));
+ const games=ms.filter(m=>included(m)&&!testIds.has(m.tournamentId)&&valid(m)&&m.home&&m.away&&m.home!==m.away&&Number.isFinite(Number(m.homeGoals))&&Number.isFinite(Number(m.awayGoals))).map(m=>({...m,homeGoals:Number(m.homeGoals),awayGoals:Number(m.awayGoals)}));
+ const playedIds=new Set(games.map(m=>m.tournamentId));
+ const ts=tours.filter(t=>included(t)&&playedIds.has(t.id));
+ const rows=metrics(games).map(x=>{
+  const participated=ko2PlayerTours(games,ts,x.player);
+  const known=participated.filter(t=>t.winner||(t.standings||[]).some(s=>Number(s.position)===1));
+  const titles=known.filter(t=>t.winner?t.winner===x.player:(t.standings||[]).some(s=>s.player===x.player&&Number(s.position)===1)).length;
+  return {...x,played:participated.length,known:known.length,titles,ppg:(3*x.wins+x.draws)/x.games,winrate:x.wins/x.games,attack:x.gf/x.games,defence:x.ga/x.games};
+ }).sort((a,b)=>b.ppg-a.ppg||b.winrate-a.winrate||a.player.localeCompare(b.player,'da'));
+ return {games,ts,rows};
+}
+function ko2DecemberPanel(ms,tours){
+ const all=ko2DecemberStats(ms,tours);
+ const years=[...new Set(all.games.map(m=>String(m.date).slice(0,4)))].sort().reverse();
+ const current=years.includes(window.ko2DecemberYear)?window.ko2DecemberYear:'';
+ const {games,ts,rows}=current?ko2DecemberStats(ms,tours,current):all;
+ const f=(v,d=2)=>Number(v).toLocaleString('da-DK',{minimumFractionDigits:d,maximumFractionDigits:d});
+ const leading=(label,key,format,detail,eligible=rows,lowest=false)=>{
+  const best=eligible.length?(lowest?Math.min:Math.max)(...eligible.map(x=>x[key])):null;
+  const winners=best===null?[]:eligible.filter(x=>Math.abs(x[key]-best)<1e-10);
+  return `<article class="dec-leader"><small>${label}</small><strong>${best===null?'—':format(best)}</strong><div class="dec-winners">${winners.map(x=>`<span>${avatar(x.player)}<b>${esc(displayName(x.player))}</b></span>`).join('')||'Ingen resultater'}</div><small>${winners.map(x=>esc(detail(x))).join(' · ')}</small></article>`;
+ };
+ const rank=x=>1+rows.filter(y=>y.ppg>x.ppg+1e-10).length;
+ const leaders=rows.length?`<div class="dec-leaders">${leading('Bedst i december · point/kamp','ppg',v=>f(v),x=>n(x.games)+' kampe')}${leading('Flest turneringssejre','titles',n,x=>n(x.played)+' deltagelser',rows.filter(x=>x.titles>0))}${leading('Bedste angreb · mål/kamp','attack',v=>f(v),x=>n(x.gf)+' mål i '+n(x.games)+' kampe')}${leading('Bedste forsvar · indkasseret/kamp','defence',v=>f(v),x=>n(x.ga)+' mål i '+n(x.games)+' kampe',rows,true)}</div>`:'';
+ const table=rows.length?tbl(['Plac.','Spiller','Kampe','Sejre','Uafgjorte','Sejr %','Point/kamp','Mål +','Mål −','Målforskel','Turneringer','🏆 Turneringssejre','Turneringssejr %'],rows.map(x=>[
+  rank(x),`<span class="dec-table-player">${avatar(x.player)}${esc(displayName(x.player))}</span>`,n(x.games),n(x.wins),n(x.draws),f(100*x.winrate,1)+' %',f(x.ppg),n(x.gf),n(x.ga),n(x.gf-x.ga),n(x.played),n(x.titles),x.known?f(100*x.titles/x.known,1)+' %':'—'
+ ])):'<p class="note">Ingen registrerede decemberkampe under de valgte filtre.</p>';
+ return `<section class="panel dec-panel" aria-label="Decemberstatistik"><div class="dec-heading"><div><h2>❄ December · historisk rangliste</h2><p class="note">${n(games.length)} kampe · ${n(ts.length)} turneringer · ${current||'Alle decembermåneder'} · valgte filtre</p></div><label class="field">Decemberår<select id="ko2DecemberYear" onchange="window.ko2DecemberYear=this.value;render()"><option value="" ${!current?'selected':''}>Alle år</option>${years.map(y=>`<option value="${esc(y)}" ${y===current?'selected':''}>${esc(y)}</option>`).join('')}</select></label></div>${leaders}${table}<p class="note dec-note">Ranglisten er sorteret efter point pr. kamp (3 for sejr, 1 for uafgjort). Delte placeringer ved samme gennemsnit. Turneringssejre følger registreret vinder og deltagelse i de filtrerede kampe; sejr % for turneringer beregnes af deltagelser med kendt vinder. Testkampe medregnes ikke.</p></section>`;
+}
+
 function overview(ms,tours){
  let m=metrics(ms),v=ms.filter(valid),goals=v.reduce((a,x)=>a+x.homeGoals+x.awayGoals,0);
  cards([['Kampe',n(v.length),'Registrerede opgør'],['Turneringer',n(tours.length),'I valgt periode'],['Mål',n(goals),'Alle hold'],['Mål pr. kamp',v.length?(goals/v.length).toFixed(2):'—','Gennemsnit'],['Spillere',n(m.length),'Aktive']]);
  let league=tbl(['Spiller','Kampe','Sejre','Uafgjorte','Tab','Mål +','Mål −','Sejr %','Uafgjort %','Tabt %','Clean sheets','Comebacks','ESC-kampe opgivet','Egen opgivelse','Modstander opgav'],m.map(x=>[esc(x.player),n(x.games),n(x.wins),n(x.draws),n(x.losses),n(x.gf),n(x.ga),pct(x.wins,x.games),pct(x.draws,x.games),pct(x.losses,x.games),n(x.clean),n(x.comebacks),n(escStats(ms,x.player).quit),n(escStats(ms,x.player).givenUp),n(escStats(ms,x.player).awarded)]));
  let podium=tbl(['Spiller','1. pladser','2. pladser','3. pladser','Deltagelser','Sejr %','2. plads %','3. plads %','Øvrige %'],players().filter(p=>ko2ActivePlayers(ms).has(p)).map(p=>{let st=ko2PlayerTours(ms,tours,p).flatMap(t=>t.standings.filter(x=>x.player===p));return [esc(p),st.filter(x=>x.position===1).length,st.filter(x=>x.position===2).length,st.filter(x=>x.position===3).length,st.length,pct(st.filter(x=>x.position===1).length,st.length),pct(st.filter(x=>x.position===2).length,st.length),pct(st.filter(x=>x.position===3).length,st.length),pct(st.filter(x=>x.position>3).length,st.length)]}));
- $('#content').innerHTML=evoHome(ms)+'<div class="grid">'+panel('Kampe pr. år','<div class="chart"><canvas id="trend"></canvas></div>')+panel('Mål pr. år','<div class="chart"><canvas id="goals"></canvas></div>')+panel('Kampsejre pr. år','<div class="chart"><canvas id="yearMatchWins"></canvas></div>')+panel('Turneringssejre pr. år','<div class="chart"><canvas id="yearTournamentWins"></canvas></div>')+panel('Spillerliga',league,true)+panel('Turneringspodiet',podium,true)+'</div>';
+ $('#content').innerHTML=ko2DecemberPanel(ms,tours)+evoHome(ms)+'<div class="grid">'+panel('Kampe pr. år','<div class="chart"><canvas id="trend"></canvas></div>')+panel('Mål pr. år','<div class="chart"><canvas id="goals"></canvas></div>')+panel('Kampsejre pr. år','<div class="chart"><canvas id="yearMatchWins"></canvas></div>')+panel('Turneringssejre pr. år','<div class="chart"><canvas id="yearTournamentWins"></canvas></div>')+panel('Spillerliga',league,true)+panel('Turneringspodiet',podium,true)+'</div>';
  let t=timeline(v,'games');chart('trend','line',t.ys,t.ds);let g=timeline(v,'goals');chart('goals','line',g.ys,g.ds);
  let w=timeline(v,'wins');chart('yearMatchWins','line',w.ys,w.ds);
  let ty=[...new Set(tours.map(t=>t.date?.slice(0,4)).filter(Boolean))].sort();
@@ -2742,5 +2776,24 @@ html:not([data-ko2-theme="retro"]) .hof .hof-hero h1{color:#ffe0a2}
 @media(max-width:500px){
   main>.intro #heroTitle::after{padding:5px 7px;letter-spacing:1px}
 }
+</style>
+<style id="hof-december-stats">
+.dec-panel{margin:0 0 18px;border-color:#a98b56!important}
+.dec-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+.dec-heading h2{margin-bottom:4px}
+.dec-heading p{margin:0}
+.dec-leaders{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:16px}
+.dec-leader{background:linear-gradient(145deg,#244634,#132b21);border:1px solid #6c6d48;border-radius:10px;padding:13px;text-align:center;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:7px}
+.dec-leader:first-child{background:linear-gradient(145deg,#532932,#2d2920);border-color:#b78a5c}
+.dec-leader>small{font-size:11px;color:var(--muted);overflow-wrap:anywhere}
+.dec-leader>strong{font-size:clamp(24px,3vw,34px);line-height:1.1;color:var(--gold);font-variant-numeric:tabular-nums}
+.dec-winners{display:flex;justify-content:center;gap:6px;flex-wrap:wrap}
+.dec-winners>span,.dec-table-player{display:inline-flex;align-items:center;gap:6px}
+.dec-winners>span{flex-wrap:wrap;justify-content:center;overflow-wrap:anywhere}
+.dec-winners .player-avatar,.dec-table-player .player-avatar{width:28px;height:28px;flex-shrink:0}
+.dec-note{margin:12px 0 0}
+html[data-ko2-theme="retro"] .dec-leader{background:#101090;border:1px solid #bbb;border-radius:0}
+@media(max-width:850px){.dec-leaders{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:420px){.dec-leader{padding:10px 6px}.dec-panel{padding:13px}}
 </style>
 </body></html>
