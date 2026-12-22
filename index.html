@@ -657,6 +657,78 @@ function overview(ms,tours){
  chart('yearTournamentWins','line',ty,t.ds.map(d=>({label:d.label,data:ty.map(y=>ko2PlayerTours(ms,tours,d.label).filter(q=>q.date?.startsWith(y)&&(q.winner===d.label||(!q.winner&&q.standings.some(z=>z.player===d.label&&z.position===1)))).length)})));
 }
 let duelChoiceA=null,duelChoiceB=null,duelMode='cumulative';
+/* Each match is oriented by the selected players, independent of home or away. */
+function ko2ScoreHeatData(matches,a,b){
+ const cells=new Map();let total=0,maxA=0,maxB=0,peak=0;const goalsA=new Set([0]),goalsB=new Set([0]);
+ for(const m of matches){
+  if(m.isTest===true||!valid(m)||!((m.home===a&&m.away===b)||(m.home===b&&m.away===a)))continue;
+  const gA=Number(m.home===a?m.homeGoals:m.awayGoals),gB=Number(m.home===a?m.awayGoals:m.homeGoals);
+  if(!Number.isSafeInteger(gA)||!Number.isSafeInteger(gB)||gA<0||gB<0)continue;
+  const key=gA+','+gB;if(!cells.has(key))cells.set(key,{gA,gB,matches:[]});
+  const c=cells.get(key);c.matches.push(m);peak=Math.max(peak,c.matches.length);total++;
+  goalsA.add(gA);goalsB.add(gB);maxA=Math.max(maxA,gA);maxB=Math.max(maxB,gB);
+ }
+ const axis=(max,observed)=>max<=40?Array.from({length:max+1},(_,i)=>i):[...observed].sort((a,b)=>a-b);
+ const rows=axis(maxA,goalsA).reverse(),cols=axis(maxB,goalsB);
+ const modes=[...cells.values()].filter(c=>c.matches.length===peak).sort((a,b)=>a.gA-b.gA||a.gB-b.gB);
+ return {cells,rows,cols,total,peak,modes,compressed:maxA>40||maxB>40};
+}
+function ko2ScoreHeatColor(hex,count,peak){
+ const rgb=hex.slice(1).match(/../g).map(x=>parseInt(x,16)),dark=[17,31,26],t=.27+.68*Math.sqrt(Math.max(0,count)/Math.max(1,peak));
+ const color=rgb.map((v,i)=>Math.round(v*t+dark[i]*(1-t))),lin=v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4};
+ const luminance=.2126*lin(color[0])+.7152*lin(color[1])+.0722*lin(color[2]);
+ return {bg:'rgb('+color.join(',')+')',fg:luminance>.179?'#07150e':'#f6fff8'};
+}
+function ko2HeatDurationKey(m){return String(m.duration??'').trim()||'unknown';}
+function ko2HeatDurationLabel(key){const standard=/^2\s*[x×]\s*(\d+)$/i.exec(key);return key==='unknown'?'Ukendt kamplængde':standard?'2 × '+standard[1]+' min':key;}
+function ko2HeatDurationOptions(matches,a,b){
+ const byLength=new Map();
+ for(const m of matches){
+  if(m.isTest===true||!valid(m)||!((m.home===a&&m.away===b)||(m.home===b&&m.away===a)))continue;
+  const gA=Number(m.homeGoals),gB=Number(m.awayGoals);
+  if(!Number.isSafeInteger(gA)||!Number.isSafeInteger(gB)||gA<0||gB<0)continue;
+  const k=ko2HeatDurationKey(m);byLength.set(k,(byLength.get(k)||0)+1);
+ }
+ return [...byLength.entries()].sort((a,b)=>a[0]==='unknown'?1:b[0]==='unknown'?-1:a[0].localeCompare(b[0],'da',{numeric:true}));
+}
+function ko2DuelHeatmap(a,b,matches){
+ const root=document.getElementById('ko2DuelHeatmap');if(!root)return;
+ const options=ko2HeatDurationOptions(matches,a,b),total=options.reduce((s,[,count])=>s+count,0);
+ const selected=options.some(([k])=>k===window.ko2HeatDuration)?window.ko2HeatDuration:'';
+ root.innerHTML=`<div class="scoreheat-controls"><label class="field" for="ko2HeatDuration">Kamplængde · kun heatmap<select id="ko2HeatDuration"><option value="">Alle kamplængder (${n(total)})</option>${options.map(([k,count])=>`<option value="${esc(k)}">${esc(ko2HeatDurationLabel(k))} (${n(count)})</option>`).join('')}</select></label></div><div data-heatmap-body></div>`;
+ const select=root.querySelector('#ko2HeatDuration'),host=root.querySelector('[data-heatmap-body]');
+ select.value=selected;
+ function refresh(){window.ko2HeatDuration=select.value;ko2RenderDuelHeatmap(host,a,b,select.value?matches.filter(m=>ko2HeatDurationKey(m)===select.value):matches);}
+ select.onchange=refresh;refresh();
+}
+function ko2RenderDuelHeatmap(host,a,b,matches){
+ const data=ko2ScoreHeatData(matches,a,b),nameA=displayName(a),nameB=displayName(b);
+ if(!data.total){host.innerHTML='<p class="note">Ingen registrerede resultater i det valgte rivalopgør og filter.</p>';return;}
+ const colors={Nick:'#48a6df',Niki:'#e5ad39',Claus:'#dc6262',Henrik:'#57b77a'};
+ const colorA=colors[a]||'#59abf1',colorB=colors[b]||'#e68771',draw='#b28aef';
+ const styleFor=(x,y,n)=>ko2ScoreHeatColor(x>y?colorA:x<y?colorB:draw,n,data.peak);
+ const cell=(x,y)=>{
+  const c=data.cells.get(x+','+y),count=c?.matches.length||0,label=nameA+' '+x+' – '+y+' '+nameB+' · '+count+' '+(count===1?'kamp':'kampe');
+  if(!count)return `<span class="scoreheat-empty" title="${esc(label)}" aria-hidden="true"></span>`;
+  const cstyle=styleFor(x,y,count);
+  return `<button type="button" class="scoreheat-cell" style="--cell-bg:${cstyle.bg};--cell-fg:${cstyle.fg}" data-scoreheat="${x},${y}" aria-pressed="false" aria-label="${esc(label)}" title="${esc(label)}">${n(count)}</button>`;
+ };
+ const steps=[...new Set([1,Math.ceil(data.peak*.25),Math.ceil(data.peak*.5),Math.ceil(data.peak*.75),data.peak])].sort((a,b)=>a-b);
+ const legend=[[`Sejr til ${nameA}`,colorA],['Uafgjort',draw],[`Sejr til ${nameB}`,colorB]].map(([label,color])=>`<div class="scoreheat-legend-row"><span>${esc(label)}</span><div class="scoreheat-swatches">${steps.map(v=>{const c=ko2ScoreHeatColor(color,v,data.peak);return `<span style="background:${c.bg};color:${c.fg}">${v}</span>`}).join('')}</div></div>`).join('');
+ const modes=data.modes.map(c=>c.gA+'–'+c.gB).join(' · ');
+ host.innerHTML=`<div class="scoreheat-layout"><div class="scoreheat-main"><div class="scoreheat-scroll"><div class="scoreheat-plot" style="--scoreheat-cols:${data.cols.length};--scoreheat-rowcount:${data.rows.length}"><div class="scoreheat-ytitle" style="color:${colorA}">${esc(nameA)} · mål</div><div class="scoreheat-grid">${data.rows.map(x=>`<span class="scoreheat-axis scoreheat-ylabel">${x}</span>${data.cols.map(y=>cell(x,y)).join('')}`).join('')}<span aria-hidden="true"></span>${data.cols.map(y=>`<span class="scoreheat-axis scoreheat-xlabel">${y}</span>`).join('')}</div><div class="scoreheat-xtitle" style="color:${colorB}">${esc(nameB)} · mål</div></div></div><div class="scoreheat-legend">${legend}<small class="note">Felternes tal og farvestyrke viser antal forekomster. Mørkt felt = 0 kampe.</small></div></div><div class="scoreheat-aside"><div class="scoreheat-most"><small>Hyppigste resultat${data.modes.length>1?'er':''}</small><strong>${esc(modes)}</strong><span>${n(data.peak)} ${data.peak===1?'kamp':'kampe'} pr. resultat · ${n(data.total)} kampe i alt</span></div><div data-scoreheat-details></div></div></div>${data.compressed?'<p class="note">Ved mål over 40 vises kun registrerede måltrin på den pågældende akse.</p>':''}`;
+ const details=host.querySelector('[data-scoreheat-details]');
+ function select(key){
+  const c=data.cells.get(key);if(!c)return;
+  host.querySelectorAll('[data-scoreheat]').forEach(btn=>btn.setAttribute('aria-pressed',String(btn.dataset.scoreheat===key)));
+  const list=c.matches.slice().sort(ko2NewestMatchFirst);
+  details.innerHTML=`<div class="scoreheat-detail-head"><h3>${esc(nameA)} ${c.gA}–${c.gB} ${esc(nameB)}</h3><span>${n(list.length)} ${list.length===1?'kamp':'kampe'} · ${(100*list.length/data.total).toLocaleString('da-DK',{maximumFractionDigits:1})}% af rivalopgørene</span></div><div class="scoreheat-match-list">${list.map(m=>`<button type="button" class="scoreheat-match" data-heat-match="${esc(m.id)}" data-heat-tour="${esc(m.tournamentId)}" data-heat-year="${esc(String(m.date||'').slice(0,4))}"><span><strong>${esc(m.date||'Ukendt dato')}</strong><small>${esc(m.tournamentId||'Ukendt turnering')}</small></span><span>${esc(m.home)} – ${esc(m.away)}<small>${m.homeGoals}–${m.awayGoals} · ${esc(m.duration||'Ukendt længde')}</small></span><b aria-hidden="true">›</b></button>`).join('')}</div>`;
+  details.querySelectorAll('[data-heat-match]').forEach(btn=>btn.onclick=()=>ko2HomeMatch({match:btn.dataset.heatMatch,tour:btn.dataset.heatTour,year:btn.dataset.heatYear}));
+ }
+ host.querySelectorAll('[data-scoreheat]').forEach(btn=>btn.onclick=()=>select(btn.dataset.scoreheat));
+ const first=data.modes[0];select(first.gA+','+first.gB);
+}
+
 function duel(ms,tours){
  const ps=players();let a=duelChoiceA&&ps.includes(duelChoiceA)?duelChoiceA:ps[0],b=duelChoiceB&&ps.includes(duelChoiceB)?duelChoiceB:ps.find(x=>x!==a);
  if(a===b)b=ps.find(x=>x!==a);
@@ -695,6 +767,7 @@ function duel(ms,tours){
  <div class="score-team green"><div class="score-identity">${avatar(b)}<div><small>UDEBANE</small><h2>${esc(displayName(b))}</h2></div></div><div class="score-big">${n(wb)}</div><div class="score-caption">SEJRE · ${rate(wb)}</div><div class="score-sub"><span>Point <b>${n(wb*3+dr)}</b></span><span>Mål <b>${n(gb)}</b></span></div></div>
  <div class="pitch-bottom"><div class="pitch-bar-label"><span>${esc(displayName(a))} ${rate(wa)}</span><span>🤝 ${n(dr)} uafgjorte (${rate(dr)})</span><span>${esc(displayName(b))} ${rate(wb)}</span></div><div class="pitch-bar"><div style="width:${share(wa)}%;background:#ff9038"></div><div style="width:${share(dr)}%;background:#8092a8"></div><div style="width:${share(wb)}%;background:#39df86"></div></div></div></div></section>
  <div class="match-highlights"><div class="highlight-tile"><small>⚽ MÅLSCORE INDByRDES</small><strong>${n(ga)} <em>–</em> ${n(gb)}</strong><span>${x.length?(ga/x.length).toFixed(2):'0'} vs ${x.length?(gb/x.length).toFixed(2):'0'} mål/kamp</span></div><div class="highlight-tile"><small>🔥 FORM · SENESTE 6</small><strong><i>${lastA}</i> <em>–</em> <i>${lastB}</i></strong><span>${last.length} kampe · ${last.length-lastA-lastB} uafgjorte</span></div><div class="highlight-tile"><small>🏆 STØRSTE SEJR</small><strong class="smaller">${esc(displayName(a))}: ${score(biggestA)} · ${esc(displayName(b))}: ${score(biggestB)}</strong><span>Største sejr i rivalopgøret</span></div><div class="highlight-tile"><small>🧤 CLEAN SHEETS & STIME</small><strong class="smaller">${n(cleanA)} – ${n(cleanB)}</strong><span>${esc(displayName(a))}: nu ${streakA.now} / rekord ${streakA.best} · ${esc(displayName(b))}: nu ${streakB.now} / rekord ${streakB.best}</span></div><div class="highlight-tile"><small>🎮 ESC · OPGIVELSER</small><strong>${n(escA.givenUp)} <em>–</em> ${n(escB.givenUp)}</strong><span>${esc(displayName(a))} – ${esc(displayName(b))} · egne opgivelser · ${n(escGames.length)} ESC-kampe</span></div><div class="highlight-tile"><small>🔄 COMEBACK-SEJRE</small><strong>${n(x.filter(m=>m.halfHome!=null&&m.halfAway!=null&&m.halfHome<=m.homeGoals&&m.halfAway<=m.awayGoals&&winner(m)===a&&(m.home===a?m.halfHome<m.halfAway:m.halfAway<m.halfHome)).length)} <em>–</em> ${n(x.filter(m=>m.halfHome!=null&&m.halfAway!=null&&m.halfHome<=m.homeGoals&&m.halfAway<=m.awayGoals&&winner(m)===b&&(m.home===b?m.halfHome<m.halfAway:m.halfAway<m.halfHome)).length)}</strong><span>Vundet efter at være bagud ved pausen</span></div><div class="highlight-tile"><small>🏆 TURNERINGSDUELLER</small><strong>${n(common.filter(t=>{let sa=t.standings.find(z=>z.player===a),sb=t.standings.find(z=>z.player===b);return Number(sa.position)<Number(sb.position)}).length)} <em>–</em> ${n(common.filter(t=>{let sa=t.standings.find(z=>z.player===a),sb=t.standings.find(z=>z.player===b);return Number(sb.position)<Number(sa.position)}).length)}</strong><span>Sluttet foran modstanderen · ${n(common.length)} fælles turneringer</span></div><div class="highlight-tile"><small>🤝 UAFGJORTE</small><strong>${n(dr)}</strong><span>${rate(dr)} af ${n(x.length)} indbyrdes kampe</span></div></div>
+ <section class="panel section duel-heatmap"><h2>Resultat-heatmap · 1:1</h2><p class="note">Slutresultater på tværs af hjemme- og udekampe. Tryk på et farvet felt for at se kampene.</p><div id="ko2DuelHeatmap"></div></section>
  <div class="grid">
  ${panel('Rivalopgøret',`<div class="versus"><strong>${esc(displayName(a))}</strong><span class="vs">VS</span><strong>${esc(displayName(b))}</strong></div>${tbl(['Statistik',esc(displayName(a)),esc(displayName(b))],[['Kampe',x.length,x.length],['Sejre',wa,wb],['Vundet i overtid',ko2DecidedStats(x,a).extra,ko2DecidedStats(x,b).extra],['Vundet på straffe',ko2DecidedStats(x,a).pen,ko2DecidedStats(x,b).pen],...[...new Set(x.map(m=>String(m.duration??'Ukendt')))].sort((a,b)=>a.localeCompare(b,'da',{numeric:true})).map(k=>['Vundne kampe · '+esc(k),ko2DurationWins(x,a,k),ko2DurationWins(x,b,k)]),['Sejr %',pct(wa,x.length),pct(wb,x.length)],['Uafgjort %',pct(dr,x.length),pct(dr,x.length)],['Tabt %',pct(wb,x.length),pct(wa,x.length)],['Scorede mål',ga,gb],['Mål pr. kamp',x.length?(ga/x.length).toFixed(2):'—',x.length?(gb/x.length).toFixed(2):'—'],['Clean sheets',x.filter(m=>(m.home===a?m.awayGoals:m.homeGoals)===0).length,x.filter(m=>(m.home===b?m.awayGoals:m.homeGoals)===0).length],['Comebacks',x.filter(m=>m.halfHome!=null&&m.halfAway!=null&&m.halfHome<=m.homeGoals&&m.halfAway<=m.awayGoals&&winner(m)===a&&(m.home===a?m.halfHome<m.halfAway:m.halfAway<m.halfHome)).length,x.filter(m=>m.halfHome!=null&&m.halfAway!=null&&m.halfHome<=m.homeGoals&&m.halfAway<=m.awayGoals&&winner(m)===b&&(m.home===b?m.halfHome<m.halfAway:m.halfAway<m.halfHome)).length]])}`)}
  ${panel('Turneringsduel',tbl(['Placering',esc(a),esc(b)],[['1. plads',pa[0],pb[0]],['2. plads',pa[1],pb[1]],['3. plads',pa[2],pb[2]],['4. plads',pa[3],pb[3]],['Bedre end rivalen',compare(a,b),compare(b,a)],['Fælles turneringer',common.length,common.length],['Turneringssejr %',pct(pa[0],common.length),pct(pb[0],common.length)],['2. plads %',pct(pa[1],common.length),pct(pb[1],common.length)],['Ikke vundet %',pct(common.length-pa[0],common.length),pct(common.length-pb[0],common.length)]]))}
@@ -708,6 +781,7 @@ function duel(ms,tours){
  $('#duelA').onchange=e=>{duelChoiceA=e.target.value;if(ko2MatchLimit())render();else duel(ms,tours)};
  $('#duelB').onchange=e=>{duelChoiceB=e.target.value;if(ko2MatchLimit())render();else duel(ms,tours)};
  $('#duelMode').onchange=e=>{duelMode=e.target.value;duel(ms,tours)};
+ ko2DuelHeatmap(a,b,x);
  chart('duelwins','line',years,victory);chart('duelgoals','line',years,goals);chart('dueltrophies','line',tournamentYears,trophy);
 }
 function archive(ms,tours){
@@ -1694,7 +1768,7 @@ function hofShowHistory(names,date,id){
  const ids=new Set(tours.map(t=>t.id));const ms=db.matches.filter(m=>ids.has(m.tournamentId)&&m.isTest!==true&&valid(m)&&names.includes(m.home)&&names.includes(m.away)).sort((a,b)=>String(a.date).localeCompare(String(b.date))||String(a.tournamentId).localeCompare(String(b.tournamentId),'en',{numeric:true})||String(a.id).localeCompare(String(b.id),'en',{numeric:true}));return {tours,ms};
 }
 function hofShowStats(names,ms){return names.map(p=>{const games=ms.filter(m=>m.home===p||m.away===p), last=games.slice(-10), wins=games.filter(m=>winner(m)===p).length;return {p,g:games.length,w:wins,gf:games.reduce((s,m)=>s+Number(m.home===p?m.homeGoals:m.awayGoals),0),ga:games.reduce((s,m)=>s+Number(m.home===p?m.awayGoals:m.homeGoals),0),cs:games.filter(m=>Number(m.home===p?m.awayGoals:m.homeGoals)===0).length,form:last.length?last.filter(m=>winner(m)===p).length/last.length:0,recent:last.length};});}
-function hofEveryPlayer(scenes,names,current,date,id,champ,pre=false){
+function hofEveryPlayer(scenes,names,current,date,id,champ,pre=false,preContext='Recent exact line-up history'){
  const prior=db.tournaments.filter(t=>!t.isTest&&t.id!==id&&t.date&&date&&(t.date<date||(!pre&&t.date===date&&/^\d{4}-\d{2}-\d{2}-\d+$/.test(String(id))&&/^\d{4}-\d{2}-\d{2}-\d+$/.test(String(t.id))&&String(t.id).localeCompare(String(id),'en',{numeric:true})<0)));
  const ids=new Set(prior.map(t=>t.id)), past=evoStats(db.matches.filter(m=>ids.has(m.tournamentId))), now=evoStats(current).ms, source=pre?now.slice(-60):now;
  const ratings=pre?new Map(past.ms.map((m,i)=>[m.id,i?past.history[i-1].r:[1500,1500,1500,1500]])):new Map();
@@ -1702,15 +1776,15 @@ function hofEveryPlayer(scenes,names,current,date,id,champ,pre=false){
  if(!pre)for(const m of now){const a=past.names.indexOf(m.home),b=past.names.indexOf(m.away);gaps.set(m,[r[a]-r[b],counts[a],counts[b]]);const d=24*((m.homeGoals>m.awayGoals?1:m.homeGoals<m.awayGoals?0:.5)-1/(1+10**((r[b]-r[a])/400)));r[a]+=d;r[b]-=d;counts[a]++;counts[b]++;}
  const seen=new Set(scenes.filter(s=>s.ps.length===1).flatMap(s=>s.ps)), extra=[];
  const order=names.slice().sort((a,b)=>Number(seen.has(a))-Number(seen.has(b))||Number(a===champ)-Number(b===champ)||Math.random()-.5);
- for(const p of order){if(seen.has(p)&&Math.random()>.25)continue;const games=source.filter(m=>m.home===p||m.away===p), candidates=[], opp=m=>m.home===p?m.away:m.home, gf=m=>Number(m.home===p?m.homeGoals:m.awayGoals), ga=m=>Number(m.home===p?m.awayGoals:m.homeGoals), score=m=>gf(m)+' – '+ga(m), context=pre?'Recent exact line-up history':'This tournament';
- const add=(label,value,detail,pack)=>candidates.push({label,value:String(value),detail,ps:[p],everyPack:pack});
- const match=(label,m,pack)=>add(label,score(m),displayName(p)+' vs '+displayName(opp(m))+' · '+context,pack);
+ for(const p of order){if(seen.has(p)&&Math.random()>.25)continue;const games=source.filter(m=>m.home===p||m.away===p), candidates=[], opp=m=>m.home===p?m.away:m.home, gf=m=>Number(m.home===p?m.homeGoals:m.awayGoals), ga=m=>Number(m.home===p?m.awayGoals:m.homeGoals), score=m=>gf(m)+' – '+ga(m), context=pre?preContext:'This tournament';if(pre&&!games.length)continue;
+ const add=(label,value,detail,pack,factKey)=>candidates.push({label,value:String(value),detail,ps:[p],everyPack:pack,...(pre&&factKey?{factKey}:{})});
+ const match=(label,m,pack)=>add(label,score(m),displayName(p)+' vs '+displayName(opp(m))+' · '+context,pack,'match:'+m.id);
  for(const m of games){let gap=0,eligible=false;if(pre){const rr=ratings.get(m.id);if(rr){gap=rr[past.names.indexOf(opp(m))]-rr[past.names.indexOf(p)];const ix=past.ms.findIndex(x=>x.id===m.id);eligible=ix>=0&&[p,opp(m)].every(n=>past.ms.slice(0,ix).filter(x=>x.home===n||x.away===n).length>=10);}}else{const g=gaps.get(m);if(g){gap=(m.home===p?-1:1)*g[0];eligible=g[1]>=10&&g[2]>=10;}}if(eligible&&gap>=100&&gf(m)>=ga(m))match(gf(m)>ga(m)?'GIANT KILLER':'AGAINST THE ODDS',m,gf(m)>ga(m)?'giantkiller':'against_odds');}
  const close=games.filter(m=>ga(m)-gf(m)===1);if(close.length)match('SO CLOSE',close.at(-1),'soclose');if(!pre&&close.length>=2)add('THE UNLUCKY ONE',close.length+' one-goal defeats',context,'unlucky');
  const cb=games.find(m=>m.halfHome!=null&&m.halfAway!=null&&m.halfHome!==''&&m.halfAway!==''&&Number(m.home===p?m.halfHome:m.halfAway)<Number(m.home===p?m.halfAway:m.halfHome)&&gf(m)>ga(m));if(cb)match('FIGHTING SPIRIT',cb,'comeback');
  if(!pre&&champ&&p!==champ){const m=games.find(m=>opp(m)===champ&&gf(m)>=ga(m));if(m)match("THE CHAMPION'S NIGHTMARE",m,'nightmare');}
  const old=past.ms.filter(m=>m.home===p||m.away===p);if(!pre&&games.length&&old.length>=10){const best=Math.max(...old.map(gf)), m=games.find(m=>gf(m)>best);if(m)add('PERSONAL BEST',gf(m)+' goals in one match','Previous best: '+best,'personalbest');}
- const recent=pre?games.slice(-10):games, baseline=pre?games.slice(0,-10):old.slice(-20);if(recent.length>=3&&baseline.length>=10){const a=recent.filter(m=>winner(m)===p).length/recent.length,b=baseline.filter(m=>winner(m)===p).length/baseline.length;if(a-b>=.15)add('THE IMPROVEMENT AWARD',Math.round(a*100)+'% wins','Previous sample: '+Math.round(b*100)+'% · '+recent.length+' matches','improvement');}
+ const recent=pre?games.slice(-10):games, baseline=pre?games.slice(0,-10):old.slice(-20);if(recent.length>=3&&baseline.length>=10){const a=recent.filter(m=>winner(m)===p).length/recent.length,b=baseline.filter(m=>winner(m)===p).length/baseline.length;if(a-b>=.15)add('THE IMPROVEMENT AWARD',Math.round(a*100)+'% wins','Previous sample: '+Math.round(b*100)+'% · '+recent.length+' matches','improvement','improvement:'+p);}
  if(games.length>=3){const avg=games.reduce((a,m)=>a+gf(m)+ga(m),0)/games.length;if(avg>=8)add('THE ENTERTAINER',avg.toFixed(1)+' goals / match',context+' · goals for and against','entertainer');}
  if(!pre&&champ&&p!==champ&&games.some(m=>gf(m)>=ga(m)))add('THE UNSUNG HERO',displayName(p),games.filter(m=>gf(m)>=ga(m)).length+' unbeaten matches','fighting');
  const key=String(p).toLowerCase();if(!candidates.length&&['claus','henrik','nick','niki'].includes(key))add('PLAYER SPOTLIGHT',displayName(p),games.length+' matches · '+context,key+'_positive');
@@ -1719,7 +1793,103 @@ function hofEveryPlayer(scenes,names,current,date,id,champ,pre=false){
  if(Math.random()<.18)extra.push({label:'THE BEAUTIFUL GAME',value:'EVERY PLAYER HAS A STORY',detail:'Kick Off 2 · Hall of Fame',ps:[],everyPack:'friendly_banter'});
  const idx=scenes.findIndex(s=>['FINAL TABLE','FINAL COUNTDOWN','KICK OFF 2'].includes(s.label));scenes.splice(idx<0?scenes.length:idx,0,...extra);return scenes;
 }
+/* Pre-match history may fall back to actual head-to-head matches in other formats.
+   Results from larger tournaments never count as two-player titles. */
+function hofShowCrossFormatPair(pair,date,id,format){
+ const cleanId=x=>String(x||'').trim().replace(/^online:/i,'').replace(/\.xlsm$/i,'');
+ const current=cleanId(id),isSeq=x=>/^\d{4}-\d{2}-\d{2}-\d+$/.test(x);
+ const previous=t=>{
+  const tid=cleanId(t.name||t.id);
+  if(t.isTest===true||t.id===id||current&&(cleanId(t.id)===current||tid===current)||!t.date)return false;
+  if(!date)return true;
+  if(t.date<date)return true;
+  return t.date===date&&isSeq(current)&&isSeq(tid)&&tid.localeCompare(current,'en',{numeric:true})<0;
+ };
+ const ts=db.tournaments.filter(t=>previous(t)&&[2,3,4].includes(Number(t.playerCount))&&Number(t.playerCount)!==format);
+ const ids=new Map(ts.map(t=>[t.id,t]));
+ const ms=db.matches.filter(m=>ids.has(m.tournamentId)&&m.isTest!==true&&valid(m)&&(!date||!m.date||m.date<=date)&&m.home!==m.away&&pair.includes(m.home)&&pair.includes(m.away)).sort((a,b)=>String(a.date).localeCompare(String(b.date))||String(a.tournamentId).localeCompare(String(b.tournamentId),'en',{numeric:true})||String(a.id).localeCompare(String(b.id),'en',{numeric:true}));
+ const played=new Set(ms.map(m=>m.tournamentId)),tours=ts.filter(t=>played.has(t.id));
+ return {ms,tours,formats:[...new Set(tours.map(t=>Number(t.playerCount)))].sort((a,b)=>a-b)};
+}
+function hofPreShowBuild(names,date,id){
+ const exact=hofShowHistory(names,date,id),fallback=names.length===2&&!exact.ms.length?hofShowCrossFormatPair(names,date,id,names.length):null;
+ const cross=!!fallback?.ms.length,ms=cross?fallback.ms:exact.ms,tours=exact.tours,stats=hofShowStats(names,ms),elo=evoStats(ms),scenes=[];
+ const nm=p=>displayName(p),list=ps=>ps.map(nm).join(' & '),fmt=x=>Number(x).toFixed(1),pct=x=>Math.round(x*100)+'%';
+ const formatLabel=f=>f.map(n=>n+'-player').join(' / ')+' tournaments';
+ const detailContext=cross?'Other formats: '+formatLabel(fallback.formats):'Exact line-up history';
+ const add=(label,value,detail,ps=[],factKey=null,extra={})=>{scenes.push({label,value:String(value),detail,ps,...(factKey?{factKey}:{}),...extra})};
+ const award=(label,fn,format,description,low=false,fact=null,rows=stats)=>{
+  const candidates=rows.filter(x=>x.g>0);if(!candidates.length)return;
+  const best=(low?Math.min:Math.max)(...candidates.map(fn));if(!Number.isFinite(best))return;
+  const winners=candidates.filter(x=>Math.abs(fn(x)-best)<1e-8),ps=winners.map(x=>x.p);
+  add(label,format(best),description+(cross?' · other tournament formats':''),ps,null,fact?{factKeys:ps.map(p=>fact+':'+p)}:{});
+ };
+ add('PRE MATCH SHOW',names.length===2?'THE ULTIMATE RIVALRY':names.length===3?'THE TRIPLE CHALLENGE':'THE BATTLE FOR GLORY',names.length+' players · '+list(names),names);
+ add('THE LINE-UP',names.map(nm).join(' · '),names.length+' contenders',names);
+ if(cross){
+  add('CROSS-FORMAT HISTORY',ms.length+' matches',fallback.tours.length+' tournaments · '+formatLabel(fallback.formats)+' · head-to-head only',names,'history');
+ }else{
+  add('THE HISTORY',tours.length+' tournaments',ms.length+' matches · exact same players',[],'history');
+ }
+ if(!cross){
+  const champions=tours.filter(q=>q.winner&&names.includes(q.winner)).slice(-3).reverse();
+  if(champions.length){const latest=champions[0];add(champions.length===3?'THE LAST THREE CHAMPIONS':champions.length===2?'THE LAST TWO CHAMPIONS':'DEFENDING CHAMPION',nm(latest.winner),'Defending champion · '+latest.date,champions.map(q=>q.winner),'championship-history',{champions:champions.map(q=>({p:q.winner,date:q.date}))});}
+ }
+ if(ms.length){
+  const rated=stats.filter(x=>x.g);
+  rated.forEach(x=>{
+   x.titles=tours.filter(q=>q.winner===x.p).length;x.rating=elo.p[x.p]?.r||1500;
+   const strength=1/(1+10**((1500-x.rating)/400));
+   x.score=cross ? .7*strength+.3*x.form : .5*strength+.3*(x.titles/Math.max(1,tours.length))+.2*x.form;
+  });
+  award('THE FAVOURITE',x=>x.score,x=>fmt(x*100)+' / 100',cross?'Preview index: 70% head-to-head ELO, 30% recent win rate':'Preview index: 50% ELO strength, 30% title rate, 20% recent win rate',false,null,rated);
+  award('FORM GUIDE',x=>x.form,pct,'Win rate in the last ten available matches',false,'recent-form',rated);
+  award('ATTACKING THREAT',x=>x.gf/x.g,x=>fmt(x)+' goals / game','Historical goals scored per match',false,'attack',rated);
+  award('DEFENSIVE WALL',x=>x.ga/x.g,x=>fmt(x)+' conceded / game','Historical goals conceded per match',true,'defence',rated);
+  const rising=rated.filter(x=>x.g>=10).map(x=>({...x,delta:x.form-x.w/x.g})).filter(x=>x.delta>0);
+  award('ONE TO WATCH',x=>x.delta,x=>'+'+fmt(x*100)+' pp','Recent win rate above historical rate',false,'improvement',rising);
+  if(names.length===2){
+   const a=stats[0],b=stats[1],close=ms.length>=10&&Math.abs(a.w-b.w)/ms.length<=.1;
+   add('HEAD TO HEAD',a.w+' — '+(ms.length-a.w-b.w)+' — '+b.w,'Wins · Draws · Wins · '+detailContext,names,'h2h:'+names.slice().sort().join('|'),{closeCompetition:close});
+   const best=ms.slice().sort((a,b)=>Math.abs(b.homeGoals-b.awayGoals)-Math.abs(a.homeGoals-a.awayGoals))[0];
+   if(best&&best.homeGoals!==best.awayGoals)add('RIVALRY RECORD',best.homeGoals+' – '+best.awayGoals,nm(best.home)+' vs '+nm(best.away)+' · largest margin · '+detailContext,[best.home,best.away],'match:'+best.id);
+  }else{
+   // If the recent champions already cover every recorded title, a title count is redundant.
+   if(tours.filter(q=>q.winner&&names.includes(q.winner)).length>3)add('TITLE RACE',names.map(p=>nm(p)+' · '+tours.filter(q=>q.winner===p).length).join('\n'),'All recorded titles with this exact line-up',names,'all-titles');
+   award('ELO POWER',x=>elo.p[x.p]?.r||1500,x=>Math.round(x)+' ELO','Historical line-up rating',false,'elo',rated);
+  }
+  const shownForm=new Set(scenes.flatMap(s=>s.factKeys||[]));
+  const form=stats.filter(x=>x.g>=10&&!shownForm.has('recent-form:'+x.p));
+  if(form.length){const x=form[Math.floor(Math.random()*form.length)];add('PLAYER SPOTLIGHT',nm(x.p),'Recent win rate · '+pct(x.form)+(cross?' · other tournament formats':''),[x.p],'recent-form:'+x.p,{form:x.form,games:x.g});}
+ }else add('A NEW CHAPTER','No exact line-up match history','No reliable favourite for this line-up yet',names,'new-chapter');
+ // Larger line-ups: use at most one pair-specific cross-format result, not a blended group ranking.
+ if(names.length>2){
+  const pairs=[];
+  for(let i=0;i<names.length;i++)for(let j=i+1;j<names.length;j++){
+   const ps=[names[i],names[j]];
+   if(exact.ms.some(m=>ps.includes(m.home)&&ps.includes(m.away)))continue;
+   const h=hofShowCrossFormatPair(ps,date,id,names.length);
+   if(h.ms.length)pairs.push({ps,h});
+  }
+  if(pairs.length){const {ps,h}=pairs[Math.floor(Math.random()*pairs.length)],rows=hofShowStats(ps,h.ms);
+   add('HEAD TO HEAD',rows[0].w+' — '+(h.ms.length-rows[0].w-rows[1].w)+' — '+rows[1].w,'Wins · Draws · Wins · '+formatLabel(h.formats)+' · head-to-head only',ps,'h2h:'+ps.slice().sort().join('|'));
+  }
+ }
+ if(ms.length)add('FINAL COUNTDOWN','THE STAGE IS SET','Let the tournament begin',names,'countdown');
+ if(ms.length)hofEveryPlayer(scenes,names,ms,date,id,null,true,detailContext);
+ add('KICK OFF 2','HALL OF FAME','THE LEGACY CONTINUES',names);
+ // One statistical fact / specific match per show, even when generated by different scenes.
+ const seen=new Set(),spotlights=new Set();
+ return scenes.filter(s=>{
+  const keys=[...(s.factKeys||[]),...(s.factKey?[s.factKey]:[])];
+  if(keys.some(k=>seen.has(k)))return false;
+  if(s.label==='PLAYER SPOTLIGHT'&&s.ps.length===1){const p=s.ps[0];if(spotlights.has(p))return false;spotlights.add(p);}
+  keys.forEach(k=>seen.add(k));return true;
+ });
+}
+
 function hofShowBuild(names,date,id,t){
+ if(!t)return hofPreShowBuild(names,date,id);
  const {tours,ms}=hofShowHistory(names,date,id), stats=hofShowStats(names,ms), elo=evoStats(ms), scenes=[];const add=(label,value,detail,speak,ps=[])=>scenes.push({label,value,detail,speak,ps});const nm=p=>displayName(p), list=ps=>ps.map(nm).join(' & '), fmt=x=>Number(x).toFixed(1), pct=x=>Math.round(x*100)+'%';
  const top=(rows,fn,low=false)=>{const a=rows.filter(x=>x.g>0);if(!a.length)return [];const v=(low?Math.min:Math.max)(...a.map(fn));return a.filter(x=>Math.abs(fn(x)-v)<1e-8)};
  const award=(label,rows,fn,format,description,low=false)=>{const a=top(rows,fn,low);if(!a.length)return;const ps=a.map(x=>x.p),v=format(fn(a[0]));add(label,v,description,`${label}. ${list(ps)}. ${v}. ${description}.`,ps);};
@@ -1797,7 +1967,7 @@ function hofShowOpen(scenes, aliases={}){
  const rivalryCandidates=scenes.map((s,i)=>({s,i,k:rivalryKey(s.ps)})).filter(x=>x.k&&['HEAD TO HEAD','THE RIVALRY','RIVALRY RECORD'].includes(x.s.label));
  if(!rivalryCandidates.length&&rivalryNames.length>2){const i=scenes.findIndex(s=>['TITLE RACE','TOURNAMENT IN NUMBERS'].includes(s.label));if(i>=0&&Math.random()<.65){const pairs=[];for(let a=0;a<rivalryNames.length;a++)for(let b=a+1;b<rivalryNames.length;b++){const ps=[rivalryNames[a],rivalryNames[b]],k=rivalryKey(ps);if(k)pairs.push({ps,k});}if(pairs.length){let last='';try{last=localStorage.getItem('hofLastRivalry')||'';}catch(e){}const pool=pairs.filter(x=>x.k!==last),chosen=(pool.length?pool:pairs)[Math.floor(Math.random()*(pool.length||pairs.length))];scenes[i]={label:'LEGENDARY RIVALRIES',value:chosen.ps.map(displayName).join(' vs '),detail:'Hall of Fame rivalry',ps:chosen.ps,rivalryPack:chosen.k};try{localStorage.setItem('hofLastRivalry',chosen.k);}catch(e){}}}}
  else if(rivalryCandidates.length&&Math.random()<.8){const x=rivalryCandidates[Math.floor(Math.random()*rivalryCandidates.length)];scenes[x.i]={...x.s,rivalryPack:x.k};}
- const historical=scenes[0].label==='POST-TOURNAMENT HIGHLIGHTS';if(scenes.length>=6&&Math.random()<.45){const idx=scenes.findIndex(x=>['TOP SCORER','BEST DEFENCE','CLEAN SHEETS','BIGGEST VICTORY','BIGGEST SCORE MARGIN','ATTACKING THREAT','DEFENSIVE WALL'].includes(x.label));if(idx>1)scenes=[...scenes.slice(0,idx),{label:'BEYOND THE NUMBERS',value:'INDIVIDUAL PERFORMANCES',detail:'A closer look at the statistics',ps:[]},...scenes.slice(idx)];}const used=new Set();let recent=[];try{recent=JSON.parse(localStorage.getItem('hofCommentRecent')||'[]')}catch(e){}if(!Array.isArray(recent))recent=[];function choose(pool){const fresh=pool.filter(n=>!used.has(n)&&hofCommentaryFiles[n]);const options=fresh.filter(n=>!recent.includes(n));const list=options.length?options:fresh.slice().sort((a,b)=>recent.indexOf(a)-recent.indexOf(b)).slice(0,1);if(!list.length)return null;const n=list[Math.floor(Math.random()*list.length)];used.add(n);recent=[...recent,n].slice(-100);try{localStorage.setItem('hofCommentRecent',JSON.stringify(recent))}catch(e){}return n;}const names=scenes[0].ps;const pair=k=>choose([k+'_01',k+'_02']);const size=names.length===2?'duel':names.length===3?'triple':'four';const group=(k,n)=>Array.from({length:n},(_,j)=>k+'_'+String(j+1).padStart(2,'0'));const clips=scenes.map((s,j)=>{if(s.rivalryPack)return choose(group(s.rivalryPack,Math.random()<.18?4:3));if(s.video){const pool=[...group("moments",6),...(historical?["moments_07","moments_08","moments_09"]:[])];if(Math.random()<.18)pool.push("moments_10","moments_11","moments_12");return choose(pool);}if(s.champions){if(s.champions.length<3)return pair('defending');const n=new Set(s.champions.map(x=>x.p)).size;return choose([...group(n===1?'champion_dominance':n===2?'champion_double':'champion_rotation',2),...group('champion_history',2)]);}if(s.everyPack)return choose(group(s.everyPack,4));if(s.label==='BEYOND THE NUMBERS')return choose(group('bridge',4));if(s.label==='KICK OFF 2'){if(!post)return choose(group('pre_outro',2));const r=Math.random();return choose(r<.15?group('banter_outro',4):scenes.some(x=>x.label==='NEW RECORD')&&r<.65?group('epic_outro',4):historical?group('historic_outro',6):[...group('outro',4),...group('epic_outro',4)]);}if(post){const pack=(k,n)=>choose(Array.from({length:n},(_,j)=>k+'_'+String(j+1).padStart(2,'0')));switch(s.label){case 'POST MATCH SHOW':case 'POST-TOURNAMENT HIGHLIGHTS':return pack('post_open',6);case 'THE CHAMPION':{const p=String(s.ps[0]||'').toLowerCase();return choose([...Array.from({length:8},(_,j)=>'champion_0'+(j+1)),...(['claus','henrik','nick','niki'].includes(p)?Array.from({length:3},(_,j)=>'winner_'+p+'_0'+(j+1)):[])]);}case 'TOP SCORER':return s.ps.length===1?pack('topscorer',4):null;case 'BEST DEFENCE':return s.ps.length===1?pack('post_defence',4):null;case 'CLEAN SHEETS':return parseFloat(s.value)>0?pack('cleansheet',4):null;case 'BIGGEST VICTORY':case 'BIGGEST SCORE MARGIN':return pack('post_bigwin',4);case 'ELO MOVER':return parseFloat(s.value)>0&&s.ps.length===1?pack('elo_gain',4):null;case 'SURPRISE CHAMPION':return pack('upset',4);case 'NEW RECORD':return pack('record',4);case 'CLOSE FINISH':return pack('close_finish',4);case 'FINAL TABLE':return pack('standings',4);case 'THE RIVALRY':return pair('h2h');default:return null;}}switch(s.label){case 'PRE MATCH SHOW':return choose(['intro_01','intro_02','intro_03','intro_04']);case 'THE HISTORY':return pair(parseInt(s.value)>0?'history':'new_history');case 'A NEW CHAPTER':return null;case 'DEFENDING CHAMPION':return pair('defending');case 'THE FAVOURITE':return s.ps.length===1?pair('favourite'):null;case 'FORM GUIDE':return pair('form');case 'ATTACKING THREAT':return s.ps.length===1?pair('attack'):null;case 'DEFENSIVE WALL':return s.ps.length===1?pair('defence'):null;case 'ONE TO WATCH':return s.ps.length===1?pair('watch'):null;case 'HEAD TO HEAD':return pair('h2h');case 'RIVALRY RECORD':return pair('bigwin');case 'CLOSE COMPETITION':return pair('close');case 'THE LINE-UP':return choose(Array.from({length:size==='four'?2:3},(_,j)=>size+'_0'+(j+1)));case 'FINAL COUNTDOWN':return Math.random()<.35?pair('countdown'):null;case 'PLAYER SPOTLIGHT':{const p=String(displayName(s.ps[0])).toLowerCase();return ['claus','henrik','nick','niki'].includes(p)?choose(s.form>=.7?[p+'_02']:s.form<=.2&&s.games>=10?[p+'_03']:[p+'_01',p+'_04']):null;}default:return null;}});
+ const historical=scenes[0].label==='POST-TOURNAMENT HIGHLIGHTS';if(scenes.length>=6&&Math.random()<.45){const idx=scenes.findIndex(x=>['TOP SCORER','BEST DEFENCE','CLEAN SHEETS','BIGGEST VICTORY','BIGGEST SCORE MARGIN','ATTACKING THREAT','DEFENSIVE WALL'].includes(x.label));if(idx>1)scenes=[...scenes.slice(0,idx),{label:'BEYOND THE NUMBERS',value:'INDIVIDUAL PERFORMANCES',detail:'A closer look at the statistics',ps:[]},...scenes.slice(idx)];}const used=new Set();let recent=[];try{recent=JSON.parse(localStorage.getItem('hofCommentRecent')||'[]')}catch(e){}if(!Array.isArray(recent))recent=[];function choose(pool){const fresh=pool.filter(n=>!used.has(n)&&hofCommentaryFiles[n]);const options=fresh.filter(n=>!recent.includes(n));const list=options.length?options:fresh.slice().sort((a,b)=>recent.indexOf(a)-recent.indexOf(b)).slice(0,1);if(!list.length)return null;const n=list[Math.floor(Math.random()*list.length)];used.add(n);recent=[...recent,n].slice(-100);try{localStorage.setItem('hofCommentRecent',JSON.stringify(recent))}catch(e){}return n;}const names=scenes[0].ps;const pair=k=>choose([k+'_01',k+'_02']);const size=names.length===2?'duel':names.length===3?'triple':'four';const group=(k,n)=>Array.from({length:n},(_,j)=>k+'_'+String(j+1).padStart(2,'0'));const clips=scenes.map((s,j)=>{if(s.rivalryPack)return choose(group(s.rivalryPack,Math.random()<.18?4:3));if(s.video){const pool=[...group("moments",6),...(historical?["moments_07","moments_08","moments_09"]:[])];if(Math.random()<.18)pool.push("moments_10","moments_11","moments_12");return choose(pool);}if(s.champions){if(s.champions.length<3)return pair('defending');const n=new Set(s.champions.map(x=>x.p)).size;return choose([...group(n===1?'champion_dominance':n===2?'champion_double':'champion_rotation',2),...group('champion_history',2)]);}if(s.everyPack)return choose(group(s.everyPack,4));if(s.label==='BEYOND THE NUMBERS')return choose(group('bridge',4));if(s.label==='KICK OFF 2'){if(!post)return choose(group('pre_outro',2));const r=Math.random();return choose(r<.15?group('banter_outro',4):scenes.some(x=>x.label==='NEW RECORD')&&r<.65?group('epic_outro',4):historical?group('historic_outro',6):[...group('outro',4),...group('epic_outro',4)]);}if(post){const pack=(k,n)=>choose(Array.from({length:n},(_,j)=>k+'_'+String(j+1).padStart(2,'0')));switch(s.label){case 'POST MATCH SHOW':case 'POST-TOURNAMENT HIGHLIGHTS':return pack('post_open',6);case 'THE CHAMPION':{const p=String(s.ps[0]||'').toLowerCase();return choose([...Array.from({length:8},(_,j)=>'champion_0'+(j+1)),...(['claus','henrik','nick','niki'].includes(p)?Array.from({length:3},(_,j)=>'winner_'+p+'_0'+(j+1)):[])]);}case 'TOP SCORER':return s.ps.length===1?pack('topscorer',4):null;case 'BEST DEFENCE':return s.ps.length===1?pack('post_defence',4):null;case 'CLEAN SHEETS':return parseFloat(s.value)>0?pack('cleansheet',4):null;case 'BIGGEST VICTORY':case 'BIGGEST SCORE MARGIN':return pack('post_bigwin',4);case 'ELO MOVER':return parseFloat(s.value)>0&&s.ps.length===1?pack('elo_gain',4):null;case 'SURPRISE CHAMPION':return pack('upset',4);case 'NEW RECORD':return pack('record',4);case 'CLOSE FINISH':return pack('close_finish',4);case 'FINAL TABLE':return pack('standings',4);case 'THE RIVALRY':return pair('h2h');default:return null;}}switch(s.label){case 'PRE MATCH SHOW':return choose(['intro_01','intro_02','intro_03','intro_04']);case 'THE HISTORY':return pair(parseInt(s.value)>0?'history':'new_history');case 'A NEW CHAPTER':return null;case 'DEFENDING CHAMPION':return pair('defending');case 'THE FAVOURITE':return s.ps.length===1?pair('favourite'):null;case 'FORM GUIDE':return pair('form');case 'ATTACKING THREAT':return s.ps.length===1?pair('attack'):null;case 'DEFENSIVE WALL':return s.ps.length===1?pair('defence'):null;case 'ONE TO WATCH':return s.ps.length===1?pair('watch'):null;case 'HEAD TO HEAD':return pair(s.closeCompetition?'close':'h2h');case 'RIVALRY RECORD':return pair('bigwin');case 'CLOSE COMPETITION':return pair('close');case 'THE LINE-UP':return choose(Array.from({length:size==='four'?2:3},(_,j)=>size+'_0'+(j+1)));case 'FINAL COUNTDOWN':return Math.random()<.35?pair('countdown'):null;case 'PLAYER SPOTLIGHT':{const p=String(displayName(s.ps[0])).toLowerCase();return ['claus','henrik','nick','niki'].includes(p)?choose(s.form>=.7?[p+'_02']:s.form<=.2&&s.games>=10?[p+'_03']:[p+'_01',p+'_04']):null;}default:return null;}});
  const d=document.createElement('dialog');d.className='hof-show cinematic';d.innerHTML='<div class="hof-show-screen"><div class="hof-show-top"><span>KO2 / SPORTS NETWORK</span><button data-close>✕ Luk</button></div><div class="hof-show-stage"></div><div class="hof-show-progress"><i></i></div><div class="hof-show-controls"><button data-prev>◀</button><button data-pause>Pause</button><button data-next>▶</button><button data-restart>Genstart</button><label>Lyd <input data-volume type="range" min="0" max="1" step="0.05" value="0.8"></label><label><input data-comment type="checkbox" checked> Kommentator</label><button data-full>Fuld skærm</button></div><small class="hof-show-note">Jarvis Parker &amp; Adam High · Dynamic Commentary · <span data-status></span></small></div>';document.body.append(d);d.showModal();
  const q=x=>d.querySelector(x), pick=a=>a[Math.floor(Math.random()*a.length)], intro=pick(['intro_01','intro_02','intro_03','intro_04']), bg=pick(['background_01','background_02']);let i=0,paused=false,closed=false,elapsed=0,last=performance.now(),frame,ended=false,track='',fx=[];let audioCtx=null;try{const AC=window.AudioContext||window.webkitAudioContext;if(AC&&window.location.protocol!=='file:'){audioCtx=new AC();audioCtx.resume().catch(()=>{});}}catch(e){}const audioNodes=new Map();function mix(a){if(!audioCtx)return a;try{const source=audioCtx.createMediaElementSource(a),gain=audioCtx.createGain();source.connect(gain);gain.connect(audioCtx.destination);let level=1;Object.defineProperty(a,'volume',{configurable:true,get:()=>level,set:v=>{level=Math.max(0,Math.min(1,Number(v)||0));gain.gain.setTargetAtTime(level,audioCtx.currentTime,.025);}});audioNodes.set(a,{source,gain});}catch(e){}return a;}function release(a){const n=audioNodes.get(a);if(n){n.source.disconnect();n.gain.disconnect();audioNodes.delete(a);}}function unlock(){if(audioCtx?.state==='suspended')audioCtx.resume().catch(()=>{});}d.addEventListener('click',unlock);const voice=mix(new Audio());let voiceActive=false,voiceStart=0,voiceToken=0;function stopVoice(){voiceToken++;voiceActive=false;voice.pause();voice.removeAttribute("src");voice.load();}function playVoice(n){if(!n||!q("[data-comment]").checked)return;const token=++voiceToken;voiceActive=true;ambient.volume=.008*vol();fx.forEach(x=>x.a.volume=x.gain*vol()*.06);voiceStart=elapsed;voice.src=hofCommentaryPath(n);voice.volume=Math.min(1,vol()*1.25);voice.onended=voice.onerror=()=>{if(token===voiceToken)voiceActive=false;};voice.play().catch(()=>{if(token===voiceToken){voiceActive=false;q("[data-status]").textContent="Commentary unavailable";}});}const music=mix(new Audio()),ambient=mix(new Audio('audio/effects/stadium_ambient.mp3'));music.loop=ambient.loop=true;let target=.55;const vol=()=>+q('[data-volume]').value;function safe(a){a.play().catch(()=>{q('[data-status]').textContent='Audio unavailable – check audio folder / browser';});}function effect(name,gain=.6){const a=mix(new Audio('audio/effects/'+name+'.mp3'));a.volume=gain*vol()*.35;fx.push({a,gain});safe(a);return a;}function clearFx(){fx.forEach(x=>{x.a.pause();release(x.a)});fx=[];}function setTrack(n){if(track===n)return;track=n;music.src='audio/music/'+n+'.mp3';music.volume=0;safe(music);}ambient.volume=.12*vol();safe(ambient);
  function render(){q("video")?.pause();videoWaiting=false;stopVoice();clearFx();elapsed=0;finaleStart=null;ended=false;paused=false;q('[data-pause]').textContent='Pause';const s=scenes[i],stage=q('.hof-show-stage');stage.style.opacity='1';stage.style.backgroundColor='';d.style.backgroundColor='';stage.innerHTML=`<div class="cin-scene"><div class="hof-show-kicker">${esc(s.label)}</div><div class="hof-show-portraits">${s.champions?hofChampionPortraits(s.champions):s.ps.map(p=>`<div>${i===scenes.length-1&&aliases[p]&&aliases[p].toLowerCase()!==p.toLowerCase()&&ko2AliasImage(p,aliases[p])?`<span class="hof-alias-fade">${avatar(p)}<img class="player-avatar hof-alias-overlay" src="${esc(ko2AliasImage(p,aliases[p]))}" alt="${esc(aliases[p])}" onerror="this.remove()"></span>`:avatar(p)}<b>${esc(displayName(p))}</b></div>`).join(s.ps.length===2?'<strong class="cin-vs">VS</strong>':'')}</div><div class="hof-show-value">${esc(s.value)}</div><div class="hof-show-detail">${esc(s.detail)}</div></div>`;if(i!==scenes.length-1||post)setTrack(post&&(/CHAMPION|FINAL TABLE|KICK OFF/.test(s.label))?'champion_01':i<2?intro:bg);target=i===0||i===scenes.length-1?.70:.44; if(i===0)effect(post?'referee_whistle':'crowd_champion',.65);else if(/CHAMPION|FAVOURITE/.test(s.label))effect('drumroll_01',.65);else if(i===scenes.length-1){/* crowd follows the final dialogue */}else effect('transition_01',.55);if(s.video){clearFx();stage.innerHTML='<div class="cin-scene"><div class="hof-show-kicker">'+esc(s.label)+'</div><video muted playsinline style="max-width:100%;max-height: min(60vh,520px);object-fit:contain"></video></div>';const v=stage.querySelector('video');v.src=s.video;v.preload='auto';videoWaiting=true;}last=performance.now();playVoice(clips[i]);}
@@ -2431,16 +2601,50 @@ function ko2UltimateCard(p,x,e,titles,played,fmt){
  const logos=new Map(), seen=new Set(), used=new Map();const canonical=a=>{const key=a.toLowerCase().replace(/[^a-z0-9]/g,'');return ({acmilan:'milan',milan:'milan',manutd:'manchesterunited',manunited:'manchesterunited',manchesterunited:'manchesterunited'})[key]||key};for(const m of x.g){const a=String(m.home===p?m.homeTeam||'':m.awayTeam||'').trim();if(a&&a.toLowerCase()!==p.toLowerCase())used.set(a,(used.get(a)||0)+1)}for(const [a] of [...used].sort((a,b)=>b[1]-a[1])){const key=canonical(a);const src=ko2AliasImage(p,a)|| (db.playerAliases?.[p]||[]).filter(z=>canonical(z)===key).map(z=>ko2AliasImage(p,z)).find(Boolean);if(src&&!logos.has(key)&&!seen.has(src)){logos.set(key,{a,src});seen.add(src)}}
  return `<div class="ko2-ultimate"><div class="ku-brand">KICK OFF 2 · HALL OF FAME</div><div class="ku-top"><div class="ku-left"><div class="ku-overall" title="${esc(`Samlet rating: ${Math.round((1-weight)*100)} % grundstyrke og ${Math.round(weight*100)} % form. Form: ${recent.length} kampe`)}">${overall}<small>OVR</small></div><div class="ku-logos">${[...logos.values()].map(({a,src})=>`<img src="${esc(src)}" alt="${esc(a)}" title="${esc(a)}">`).join('')}</div></div><div class="ku-photo">${avatar(p)}</div></div><div class="ku-name">${esc(displayName(p))}</div><div class="ku-stats">${ratings.map(a=>`<span tabindex="0" title="${esc(a.label+' · '+(a.r===null?'Ingen data':fmt(a.unit==='%'?a.v*100:a.v,2)+' '+a.unit))}"><b>${a.r??'—'}</b> ${a.abbr}</span>`).join('')}</div><div class="ku-form" tabindex="0" title="${esc(`Form: ${recent.length} seneste kampe i valgte filtre, ${fmt(points/recent.length)} point/kamp. Vægt i OVR: ${Math.round(weight*100)} %`)}">FORM <b>${Number.isFinite(form)?Math.round(form):'—'}</b></div></div>`;
 }
+/* Cumulative series from exactly the rows displayed in each form card. */
+function ko2FormCumulative(ordered){
+ const groups=ordered.map(({p,x})=>{
+  const wins=[0],unbeaten=[0];
+  for(const row of x.rows){
+   wins.push(wins.at(-1)+Number(row.f>row.a));
+   unbeaten.push(unbeaten.at(-1)+Number(row.f>=row.a));
+  }
+  return {p,rows:x.rows,wins,unbeaten};
+ });
+ const length=Math.max(0,...groups.map(g=>g.rows.length));
+ return {groups,labels:Array.from({length:length+1},(_,i)=>i),length};
+}
+function ko2DrawFormCumulativeCharts(ordered,k){
+ const root=document.getElementById('v2AnnualCharts');if(!root)return;
+ const ids=['v2YearWins','v2YearUnbeaten'];
+ for(const c of charts.slice()){if(ids.includes(c.canvas?.id)){c.destroy();charts=charts.filter(x=>x!==c)}}
+ const {groups,labels,length}=ko2FormCumulative(ordered);
+ root.querySelector('[data-v2-year-description]').textContent='Samme op til '+k+' seneste kampe pr. spiller som formkortene. Fra ældste til nyeste kamp. Kurverne starter ved 0 og stopper ved sidste registrerede kamp.';
+ const colors={Nick:'#48a6df',Niki:'#e5ad39',Claus:'#dc6262',Henrik:'#57b77a'};
+ for(const [id,key] of [[ids[0],'wins'],[ids[1],'unbeaten']]){
+  const host=root.querySelector('[data-year-chart="'+id+'"]');
+  host.innerHTML=length?'<canvas id="'+id+'" role="img" aria-label="'+(key==='wins'?'Akkumulerede vundne kampe':'Akkumulerede ikke tabte kampe')+'"></canvas>':'<p class="note">Ingen kampe i valgte filtre.</p>';
+  if(!length)continue;
+  if(typeof Chart==='undefined'){
+   host.innerHTML=tbl(['Kamp nr.',...groups.map(x=>displayName(x.p))],labels.map(i=>[i,...groups.map(x=>x[key][i]??'—')]));
+   continue;
+  }
+  const datasets=groups.map(g=>({label:displayName(g.p),data:labels.map(i=>g[key][i]??null),borderColor:colors[g.p]||'#e4c879',backgroundColor:colors[g.p]||'#e4c879',borderWidth:2.5,pointRadius:length<=20?2.5:0,pointHoverRadius:5,tension:0,fill:false,spanGaps:false}));
+  const chartInstance=new Chart(document.getElementById(id),{type:'line',data:{labels,datasets},options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},plugins:{legend:{labels:{color:'#d9ebdc'}},tooltip:{callbacks:{title:items=>items[0]?.dataIndex===0?'Start · 0 kampe':'Efter kamp '+items[0]?.dataIndex,label:ctx=>ctx.dataset.label+': '+ctx.raw,afterLabel:ctx=>{const row=groups[ctx.datasetIndex].rows[ctx.dataIndex-1];return row?String(row.m.date||'')+' · '+displayName(row.opponent)+' · '+row.f+'–'+row.a:''}}}},scales:{x:{title:{display:true,text:'Kamp nr. (ældst → nyest)',color:'#b8d5c2'},ticks:{color:'#b8d5c2',maxTicksLimit:11},grid:{display:false}},y:{beginAtZero:true,max:length,ticks:{color:'#b8d5c2',precision:0},grid:{color:'#244231'}}}}});
+  charts.push(chartInstance);
+ }
+}
+
 function evoV2(ms,tours){
  const data=evoStats(ms), official=evoStats(db.matches), names=data.names.filter(p=>data.p[p].g>0), games=data.ms, fmt=(v,d=2)=>Number.isFinite(v)?v.toLocaleString('da-DK',{minimumFractionDigits:d,maximumFractionDigits:d}):'—', pct=(a,b)=>b?100*a/b:NaN;
  const stats=(p,list)=>{let g=list.filter(m=>m.home===p||m.away===p), rows=g.map(m=>({m,opponent:m.home===p?m.away:m.home,f:Number(m.home===p?m.homeGoals:m.awayGoals),a:Number(m.home===p?m.awayGoals:m.homeGoals),hf:m.home===p?m.halfHome:m.halfAway,ha:m.home===p?m.halfAway:m.halfHome})), w=rows.filter(x=>x.f>x.a).length,d=rows.filter(x=>x.f===x.a).length, l=g.length-w-d, gf=rows.reduce((s,x)=>s+x.f,0),ga=rows.reduce((s,x)=>s+x.a,0), behind=rows.filter(x=>x.hf!=null&&x.ha!=null&&+x.hf<+x.ha), wins=behind.filter(x=>x.f>x.a).length;let streak=0;for(let x of rows.slice().reverse()){if(x.f<=x.a)break;streak++}return {g,rows,w,d,l,gf,ga,ppg:g.length?(3*w+d)/g.length:NaN,behind:behind.length,wins,streak};};
  const base=Object.fromEntries(names.map(p=>[p,stats(p,games)])), titles=p=>ko2PlayerTours(games,tours,p).filter(t=>t.standings?.some(x=>x.player===p&&Number(x.position)===1)).length;
  const strip=rows=>`<div class="v2-strip">${rows.map(x=>`<span class="${x.f>x.a?'v2-win':x.f===x.a?'v2-draw':'v2-loss'}" title="${esc(x.m.date)} · Mod ${esc(displayName(x.opponent))} · ${x.f}–${x.a}">${x.f>x.a?'V':x.f===x.a?'U':'T'}</span>`).join('')||'—'}</div>`;
  cards([['Spillere',n(names.length),'Aktive'],['Kampe',n(games.length),'Valgte filtre'],['Turneringer',n(tours.length),'Valgte filtre']]);
- $('#content').innerHTML=`<div class="grid">${panel('Personlige spillerkort',`<p>Spillerkort følger globale filtre. Officiel ELO er altid ufiltreret. Søjler viser faktiske procenttal. Ultimate Card viser styrker på skalaen 60–99 med faste målestokke: procenttal skaleres lineært; angreb når 99 ved 0,75 mål/min., forsvar ved 0 mål imod/min. og 60 ved 0,75 eller mere. OVR vægter grundstyrker 75 % og form 25 % ved mindst 10 kampe. Form beregnes af point pr. kamp i de seneste 10 kampe inden for valgte filtre; ved færre kampe reduceres formvægten forholdsmæssigt. Kun klubber brugt i de valgte kampe vises. Manglende data vises som —.</p><div class="evo-goal-cards">${names.slice().sort((a,b)=>{const score=p=>{const v=ko2UltimateRatings(base[p],data.p[p],titles(p),ko2PlayerTours(games,tours,p).filter(t=>t.standings?.some(z=>z.player===p)).length).overall;return typeof v==='number'?v:-1};return score(b)-score(a)||a.localeCompare(b,'da')}).map((p,i)=>{let x=base[p],e=data.p[p], played=ko2PlayerTours(games,tours,p).filter(t=>t.standings?.some(z=>z.player===p)).length, recent=stats(p,x.g.slice(-10)), color=['#48a6df','#e5ad39','#dc6262','#57b77a'][data.names.indexOf(p)];const bar=(label,v,detail)=>`<div class="pc-bar"><div><small>${label}</small><b>${Number.isFinite(v)?fmt(v,1)+' %':'—'}</b></div><div class="pc-track"><span style="width:${Number.isFinite(v)?Math.max(0,Math.min(100,v)):0}%;background:${color}"></span></div><small>${detail}</small></div>`;return `<article data-home-player="${esc(p)}" class="evo-goal-card pc-card" style="--pc-color:${color}"><div class="pc-head"><span>PLAYER PROFILE · #${i+1}</span>${ko2UltimateCard(p,x,e,titles(p),played,fmt)}<div class="pc-rating"><b>${fmt(official.p[p].r,0)}</b><small>Officiel ELO</small></div></div><div class="pc-summary"><div><b>${x.g.length}</b><small>Kampe</small></div><div><b>${titles(p)}</b><small>Titler</small></div><div><b>${fmt(x.ppg)}</b><small>Point/kamp</small></div></div><div class="pc-summary"><div><b>${fmt(e.gf/e.mins)}</b><small>Mål/min.</small></div><div><b>${fmt(e.ga/e.mins)}</b><small>Imod/min.</small></div></div><small>Måltempo: ${e.used} af ${x.g.length} kampe</small>${bar('Sejrsprocent',pct(x.w,x.g.length),`${x.w} V / ${x.d} U / ${x.l} T`)}${bar('Stabilitet · ubesejret',pct(x.w+x.d,x.g.length),`${x.w+x.d} af ${x.g.length} kampe`)}${bar('Comeback · sejr',pct(x.wins,x.behind),`${x.wins} af ${x.behind} kampe bagud ved pausen`)}${bar('Turneringsstyrke',pct(titles(p),played),`${titles(p)} af ${played} turneringer`)}<div class="v2-stat"><small>Form · seneste ${recent.g.length} kampe</small><b>${fmt(recent.ppg)} point/kamp</b></div>${strip(x.rows.slice(-10))}</article>`}).join('')}</div>`,true)}${panel('Rivalmatrix',`<label>Visning <select id="v2Metric">${[['win','Sejrsprocent'],['goals','Mål pr. kamp'],['diff','Måldifference pr. kamp'],['ppg','Point pr. kamp'],['tempo','Mål pr. minut'],['count','Antal kampe']].map(([v,l])=>`<option value="${v}">${l}</option>`).join('')}</select></label><p>Rækkens spiller mod kolonnens spiller. Klik på et felt for Rivalopgør.</p><div id="v2Matrix"></div>`,true)}${panel('Formbarometer',`<label>Seneste kampe pr. spiller <select id="v2Window">${[5,10,20,50].map(k=>`<option>${k}</option>`).join('')}</select></label><div id="v2Form"></div><p>Sorteret efter point pr. kamp (3–1–0). ELO-ændring fra filtreret ELO-historik. V/U/T vises ældst til nyest.</p>`,true)}${evoV3(data,tours)}</div>`;
+ $('#content').innerHTML=`<div class="grid">${panel('Personlige spillerkort',`<p>Spillerkort følger globale filtre. Officiel ELO er altid ufiltreret. Søjler viser faktiske procenttal. Ultimate Card viser styrker på skalaen 60–99 med faste målestokke: procenttal skaleres lineært; angreb når 99 ved 0,75 mål/min., forsvar ved 0 mål imod/min. og 60 ved 0,75 eller mere. OVR vægter grundstyrker 75 % og form 25 % ved mindst 10 kampe. Form beregnes af point pr. kamp i de seneste 10 kampe inden for valgte filtre; ved færre kampe reduceres formvægten forholdsmæssigt. Kun klubber brugt i de valgte kampe vises. Manglende data vises som —.</p><div class="evo-goal-cards">${names.slice().sort((a,b)=>{const score=p=>{const v=ko2UltimateRatings(base[p],data.p[p],titles(p),ko2PlayerTours(games,tours,p).filter(t=>t.standings?.some(z=>z.player===p)).length).overall;return typeof v==='number'?v:-1};return score(b)-score(a)||a.localeCompare(b,'da')}).map((p,i)=>{let x=base[p],e=data.p[p], played=ko2PlayerTours(games,tours,p).filter(t=>t.standings?.some(z=>z.player===p)).length, recent=stats(p,x.g.slice(-10)), color=['#48a6df','#e5ad39','#dc6262','#57b77a'][data.names.indexOf(p)];const bar=(label,v,detail)=>`<div class="pc-bar"><div><small>${label}</small><b>${Number.isFinite(v)?fmt(v,1)+' %':'—'}</b></div><div class="pc-track"><span style="width:${Number.isFinite(v)?Math.max(0,Math.min(100,v)):0}%;background:${color}"></span></div><small>${detail}</small></div>`;return `<article data-home-player="${esc(p)}" class="evo-goal-card pc-card" style="--pc-color:${color}"><div class="pc-head"><span>PLAYER PROFILE · #${i+1}</span>${ko2UltimateCard(p,x,e,titles(p),played,fmt)}<div class="pc-rating"><b>${fmt(official.p[p].r,0)}</b><small>Officiel ELO</small></div></div><div class="pc-summary"><div><b>${x.g.length}</b><small>Kampe</small></div><div><b>${titles(p)}</b><small>Titler</small></div><div><b>${fmt(x.ppg)}</b><small>Point/kamp</small></div></div><div class="pc-summary"><div><b>${fmt(e.gf/e.mins)}</b><small>Mål/min.</small></div><div><b>${fmt(e.ga/e.mins)}</b><small>Imod/min.</small></div></div><small>Måltempo: ${e.used} af ${x.g.length} kampe</small>${bar('Sejrsprocent',pct(x.w,x.g.length),`${x.w} V / ${x.d} U / ${x.l} T`)}${bar('Stabilitet · ubesejret',pct(x.w+x.d,x.g.length),`${x.w+x.d} af ${x.g.length} kampe`)}${bar('Comeback · sejr',pct(x.wins,x.behind),`${x.wins} af ${x.behind} kampe bagud ved pausen`)}${bar('Turneringsstyrke',pct(titles(p),played),`${titles(p)} af ${played} turneringer`)}<div class="v2-stat"><small>Form · seneste ${recent.g.length} kampe</small><b>${fmt(recent.ppg)} point/kamp</b></div>${strip(x.rows.slice(-10))}</article>`}).join('')}</div>`,true)}${panel('Rivalmatrix',`<label>Visning <select id="v2Metric">${[['win','Sejrsprocent'],['goals','Mål pr. kamp'],['diff','Måldifference pr. kamp'],['ppg','Point pr. kamp'],['tempo','Mål pr. minut'],['count','Antal kampe']].map(([v,l])=>`<option value="${v}">${l}</option>`).join('')}</select></label><p>Rækkens spiller mod kolonnens spiller. Klik på et felt for Rivalopgør.</p><div id="v2Matrix"></div>`,true)}${panel('Formbarometer',`<label>Seneste kampe pr. spiller <select id="v2Window">${[5,10,20,50].map(k=>`<option>${k}</option>`).join('')}</select></label><div id="v2Form"></div><p>Sorteret efter point pr. kamp (3–1–0). ELO-ændring fra filtreret ELO-historik. V/U/T vises ældst til nyest.</p><div id="v2AnnualCharts"><div class="v2-year-controls"><p class="note" data-v2-year-description></p></div><div class="v2-year-grid"><div class="v2-year-box"><h3>Vundne kampe · akkumuleret</h3><div class="chart" data-year-chart="v2YearWins"></div></div><div class="v2-year-box"><h3>Ikke tabte kampe · akkumuleret</h3><div class="chart" data-year-chart="v2YearUnbeaten"></div><small class="note">Sejre + uafgjorte</small></div></div></div>`,true)}${evoV3(data,tours)}</div>`;
  const metric=$('#v2Metric'), windowSelect=$('#v2Window');metric.value=window.evoV2Metric||'win';windowSelect.value=window.evoV2Window||'10';
  function matrix(){window.evoV2Metric=metric.value;$('#v2Matrix').innerHTML=`<div class="tablewrap"><table class="v2-matrix"><thead><tr><th>Mod</th>${names.map(p=>`<th>${esc(displayName(p))}</th>`).join('')}</tr></thead><tbody>${names.map((p,i)=>`<tr><th>${esc(displayName(p))}</th>${names.map((q,j)=>{if(i===j)return '<td>—</td>';let pair=games.filter(m=>(m.home===p&&m.away===q)||(m.home===q&&m.away===p)),x=stats(p,pair),e=evoStats(pair).p[p],v=({win:pct(x.w,x.g.length),goals:x.gf/x.g.length,diff:(x.gf-x.ga)/x.g.length,ppg:x.ppg,tempo:e.gf/e.mins,count:x.g.length})[metric.value],color=metric.value==='win'?(v>=50?'v2-win':v<35?'v2-loss':'v2-draw'):metric.value==='diff'?(v>0?'v2-win':v<0?'v2-loss':'v2-draw'):'';return `<td><button class="${Number.isFinite(v)?color:''}" data-v2-pair="${i},${j}" title="${x.g.length} kampe">${fmt(v,metric.value==='count'?0:2)}${metric.value==='win'&&Number.isFinite(v)?'%':''}</button></td>`}).join('')}</tr>`).join('')}</tbody></table></div>`;$('#v2Matrix').querySelectorAll('[data-v2-pair]').forEach(b=>b.onclick=()=>{let [i,j]=b.dataset.v2Pair.split(',').map(Number);duelChoiceA=names[i];duelChoiceB=names[j];tab='duel';render()});}
- function form(){window.evoV2Window=windowSelect.value;let k=Number(windowSelect.value);$('#v2Form').innerHTML=`<div class="evo-goal-cards">${names.map(p=>({p,x:stats(p,base[p].g.slice(-k))})).sort((a,b)=>(b.x.ppg||0)-(a.x.ppg||0)).map(({p,x})=>`<article class="evo-goal-card"><div class="evo-goal-name">${avatar(p)} <strong>${esc(displayName(p))}</strong></div><div class="evo-goal-main"><small>Point pr. kamp</small><strong>${fmt(x.ppg)}</strong></div>${strip(x.rows)}<small>${x.g.length} kampe · ${x.w} V / ${x.d} U / ${x.l} T</small><div class="v2-stat"><small>Sejrsprocent</small><b>${fmt(pct(x.w,x.g.length),1)} %</b></div><div class="v2-stat"><small>Måldifference</small><b>${x.gf-x.ga}</b></div><div class="v2-stat"><small>Sejre i træk</small><b>${x.streak}</b></div><div class="v2-stat"><small>ELO-ændring</small><b>${fmt(data.p[p].changes.slice(-k).reduce((s,c)=>s+c.d,0),1)}</b></div></article>`).join('')}</div>`;}
+ function form(){window.evoV2Window=windowSelect.value;let k=Number(windowSelect.value),ordered=names.map(p=>({p,x:stats(p,base[p].g.slice(-k))})).sort((a,b)=>(b.x.ppg||0)-(a.x.ppg||0));$('#v2Form').innerHTML=`<div class="evo-goal-cards">${ordered.map(({p,x})=>`<article class="evo-goal-card"><div class="evo-goal-name">${avatar(p)} <strong>${esc(displayName(p))}</strong></div><div class="evo-goal-main"><small>Point pr. kamp</small><strong>${fmt(x.ppg)}</strong></div>${strip(x.rows)}<small>${x.g.length} kampe · ${x.w} V / ${x.d} U / ${x.l} T</small><div class="v2-stat"><small>Sejrsprocent</small><b>${fmt(pct(x.w,x.g.length),1)} %</b></div><div class="v2-stat"><small>Måldifference</small><b>${x.gf-x.ga}</b></div><div class="v2-stat"><small>Sejre i træk</small><b>${x.streak}</b></div><div class="v2-stat"><small>ELO-ændring</small><b>${fmt(data.p[p].changes.slice(-k).reduce((s,c)=>s+c.d,0),1)}</b></div></article>`).join('')}</div>`;if(ko2SubChoice==='form')ko2DrawFormCumulativeCharts(ordered,k);}
  metric.onchange=matrix;windowSelect.onchange=form;matrix();form();
 }
 
@@ -2954,5 +3158,55 @@ html[data-ko2-theme="retro"] .dec-leader{background:#101090;border:1px solid #bb
 .ko2-plan-players input{accent-color:var(--mint);width:18px;height:18px;flex-shrink:0}
 #ko2PlanForm p{margin:0}
 @media(max-width:500px){.ko2-plan-dialog{padding:14px}.ko2-plan-manage{justify-content:flex-start}.ko2-plan-row{gap:7px}}
+</style>
+<style id="ko2-form-annual-css">
+#v2AnnualCharts{border-top:1px solid var(--line,#345244);margin-top:20px;padding-top:16px}
+.v2-year-controls{display:flex;align-items:end;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.v2-year-controls p{margin:0;flex:1;min-width:min(100%,240px)}
+.v2-year-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.v2-year-box{min-width:0;background:#0d2118;border:1px solid var(--line);border-radius:11px;padding:12px}
+.v2-year-box h3{margin:0 0 8px}
+.v2-year-box .chart{height:300px;min-width:0}
+.v2-year-box .tablewrap{max-height:300px}
+html[data-ko2-theme="retro"] .v2-year-box{background:#10104b}
+@media(max-width:850px){.v2-year-grid{grid-template-columns:1fr}}
+@media(max-width:480px){.v2-year-box .chart{height:250px}}
+</style>
+<style id="ko2-duel-heatmap-css">
+.duel-heatmap{margin-top:16px}
+.duel-heatmap h2{margin-bottom:5px}
+.duel-heatmap>.note{margin:0 0 16px}
+.scoreheat-controls{display:flex;align-items:end;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+.scoreheat-controls select{min-width:min(100%,210px);max-width:100%}
+.scoreheat-layout{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(270px,1fr);gap:20px;align-items:start}
+.scoreheat-main,.scoreheat-aside{min-width:0}
+.scoreheat-scroll{overflow:auto;max-width:100%;padding:3px 4px 10px 0}
+.scoreheat-plot{display:grid;grid-template-columns:24px minmax(0,1fr);grid-template-rows:auto auto;gap:6px;width:100%;max-width:calc(58px + var(--scoreheat-cols)*44px);min-width:calc(58px + var(--scoreheat-cols)*30px)}
+.scoreheat-ytitle{grid-column:1;grid-row:1;writing-mode:vertical-rl;transform:rotate(180deg);align-self:center;justify-self:center;white-space:nowrap;font-size:12px;font-weight:800}
+.scoreheat-grid{grid-column:2;grid-row:1;display:grid;grid-template-columns:24px repeat(var(--scoreheat-cols),minmax(28px,1fr));gap:2px;align-items:center;width:100%}
+.scoreheat-axis{text-align:center;color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
+.scoreheat-cell,.scoreheat-empty{display:flex;align-items:center;justify-content:center;aspect-ratio:1;min-width:0;min-height:0;border:1px solid #15291e;border-radius:4px;padding:0!important;font-variant-numeric:tabular-nums}
+.scoreheat-cell{background:var(--cell-bg)!important;color:var(--cell-fg)!important;font-size:clamp(10px,1.1vw,13px);font-weight:800;line-height:1;border-color:#ffffff20!important}
+.scoreheat-cell:hover,.scoreheat-cell:focus-visible{outline:2px solid #fff;outline-offset:-2px;filter:brightness(1.15)}
+.scoreheat-cell[aria-pressed=true]{outline:2px solid #fff2c6;outline-offset:-2px;box-shadow:0 0 0 1px #edbd5b;z-index:1}
+.scoreheat-empty{background:#10241b;border-color:#1b3526}
+.scoreheat-xtitle{grid-column:2;grid-row:2;text-align:center;padding-left:24px;font-size:12px;font-weight:800}
+.scoreheat-legend{display:grid;gap:5px;margin-top:8px;max-width:650px}
+.scoreheat-legend-row{display:flex;align-items:center;gap:10px;font-size:12px;flex-wrap:wrap}
+.scoreheat-legend-row>span{width:125px;font-weight:600;overflow-wrap:anywhere}
+.scoreheat-swatches{display:flex;gap:5px;flex-wrap:wrap}
+.scoreheat-swatches span{display:grid;place-items:center;min-width:30px;height:24px;padding:3px 5px;border-radius:4px;font-weight:700;font-variant-numeric:tabular-nums}
+.scoreheat-most{display:flex;flex-direction:column;gap:5px;padding:14px;background:#1a3426;border:1px solid var(--line);border-radius:10px;margin-bottom:12px}
+.scoreheat-most strong{font-size:26px;color:var(--gold);line-height:1.15;overflow-wrap:anywhere}
+.scoreheat-most small,.scoreheat-most span,.scoreheat-detail-head span{font-size:12px;color:var(--muted)}
+.scoreheat-detail-head h3{margin:0 0 4px}
+.scoreheat-match-list{display:grid;gap:6px;max-height:440px;overflow:auto;margin-top:12px;padding-right:3px}
+.scoreheat-match{display:flex;gap:9px;justify-content:space-between;align-items:center;text-align:left;width:100%;padding:9px!important;min-width:0;font-size:12px}
+.scoreheat-match>span{min-width:0;overflow-wrap:anywhere}
+.scoreheat-match small{display:block;color:var(--muted);font-size:10px;margin-top:3px}
+.scoreheat-match b{color:var(--gold)}
+html[data-ko2-theme="retro"] .scoreheat-cell{background:var(--cell-bg)!important;color:var(--cell-fg)!important}
+@media(max-width:850px){.scoreheat-layout{grid-template-columns:1fr}.scoreheat-match-list{max-height:320px}}
+@media(max-width:500px){.scoreheat-plot{min-width:calc(54px + var(--scoreheat-cols)*29px)}.scoreheat-grid{grid-template-columns:22px repeat(var(--scoreheat-cols),minmax(27px,1fr))}.scoreheat-cell{font-size:11px}.scoreheat-most strong{font-size:24px}}
 </style>
 </body></html>
