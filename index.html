@@ -632,17 +632,32 @@ function ko2DecemberPanel(ms,tours){
  const current=years.includes(window.ko2DecemberYear)?window.ko2DecemberYear:'';
  const {games,ts,rows}=current?ko2DecemberStats(ms,tours,current):all;
  const f=(v,d=2)=>Number(v).toLocaleString('da-DK',{minimumFractionDigits:d,maximumFractionDigits:d});
- const leading=(label,key,format,detail,eligible=rows,lowest=false)=>{
-  const best=eligible.length?(lowest?Math.min:Math.max)(...eligible.map(x=>x[key])):null;
-  const winners=best===null?[]:eligible.filter(x=>Math.abs(x[key]-best)<1e-10);
-  return `<article class="dec-leader"><small>${label}</small><strong>${best===null?'—':format(best)}</strong><div class="dec-winners">${winners.map(x=>`<span>${avatar(x.player)}<b>${esc(displayName(x.player))}</b></span>`).join('')||'Ingen resultater'}</div><small>${winners.map(x=>esc(detail(x))).join(' · ')}</small></article>`;
- };
  const rank=x=>1+rows.filter(y=>y.ppg>x.ppg+1e-10).length;
- const leaders=rows.length?`<div class="dec-leaders">${leading('Bedst i december · point/kamp','ppg',v=>f(v),x=>n(x.games)+' kampe')}${leading('Flest turneringssejre','titles',n,x=>n(x.played)+' deltagelser',rows.filter(x=>x.titles>0))}${leading('Bedste angreb · mål/kamp','attack',v=>f(v),x=>n(x.gf)+' mål i '+n(x.games)+' kampe')}${leading('Bedste forsvar · indkasseret/kamp','defence',v=>f(v),x=>n(x.ga)+' mål i '+n(x.games)+' kampe',rows,true)}</div>`:'';
- const table=rows.length?tbl(['Plac.','Spiller','Kampe','Sejre','Uafgjorte','Sejr %','Point/kamp','Mål +','Mål −','Målforskel','Turneringer','🏆 Turneringssejre','Turneringssejr %'],rows.map(x=>[
-  rank(x),`<span class="dec-table-player">${avatar(x.player)}${esc(displayName(x.player))}</span>`,n(x.games),n(x.wins),n(x.draws),f(100*x.winrate,1)+' %',f(x.ppg),n(x.gf),n(x.ga),n(x.gf-x.ga),n(x.played),n(x.titles),x.known?f(100*x.titles/x.known,1)+' %':'—'
- ])):'<p class="note">Ingen registrerede decemberkampe under de valgte filtre.</p>';
- return `<section class="panel dec-panel" aria-label="Decemberstatistik"><div class="dec-heading"><div><h2>❄ December · historisk rangliste</h2><p class="note">${n(games.length)} kampe · ${n(ts.length)} turneringer · ${current||'Alle decembermåneder'} · valgte filtre</p></div><label class="field">Decemberår<select id="ko2DecemberYear" onchange="window.ko2DecemberYear=this.value;render()"><option value="" ${!current?'selected':''}>Alle år</option>${years.map(y=>`<option value="${esc(y)}" ${y===current?'selected':''}>${esc(y)}</option>`).join('')}</select></label></div>${leaders}${table}<p class="note dec-note">Ranglisten er sorteret efter point pr. kamp (3 for sejr, 1 for uafgjort). Delte placeringer ved samme gennemsnit. Turneringssejre følger registreret vinder og deltagelse i de filtrerede kampe; sejr % for turneringer beregnes af deltagelser med kendt vinder. Testkampe medregnes ikke.</p></section>`;
+ const sortOptions=[['ppg','Point pr. kamp'],['player','Spiller'],['games','Kampe'],['wins','Sejre'],['draws','Uafgjorte'],['winrate','Sejrsprocent'],['gf','Mål scoret'],['ga','Mål imod'],['diff','Målforskel'],['attack','Mål pr. kamp'],['defence','Mål imod pr. kamp'],['played','Turneringer'],['titles','Turneringssejre'],['titleRate','Turneringssejr %']];
+ const key=sortOptions.some(([k])=>k===window.ko2DecemberSort)?window.ko2DecemberSort:'ppg',ascending=window.ko2DecemberDirection==='asc';
+ const get=x=>key==='player'?displayName(x.player):key==='diff'?x.gf-x.ga:key==='titleRate'?(x.known?x.titles/x.known:null):x[key];
+ const ordered=rows.filter(x=>x.games>0).slice().sort((a,b)=>{
+  const v=get(a),w=get(b);
+  if(v==null||w==null)return v==null?(w==null?rank(a)-rank(b):1):-1;
+  const cmp=typeof v==='string'?v.localeCompare(w,'da'):v-w;
+  return (ascending?cmp:-cmp)||rank(a)-rank(b)||a.player.localeCompare(b.player,'da');
+ });
+ const max=(k,low=false)=>rows.length?(low?Math.min:Math.max)(...rows.map(x=>x[k])):null;
+ const bestForm=max('ppg'),bestTitles=max('titles'),bestAttack=max('attack'),bestDefence=max('defence',true);
+ const equals=(a,b)=>b!=null&&Math.abs(a-b)<1e-10;
+ const awards=x=>[
+  equals(x.ppg,bestForm)?'👑 Decembermester':null,
+  bestTitles>0&&equals(x.titles,bestTitles)?'🏆 Flest turneringssejre':null,
+  equals(x.attack,bestAttack)?'⚽ Bedste angreb':null,
+  equals(x.defence,bestDefence)?'🧤 Bedste forsvar':null
+ ].filter(Boolean);
+ const stat=(label,value)=>`<div class="dec-card-stat"><small>${esc(label)}</small><b>${esc(value)}</b></div>`;
+ const cards=ordered.length?`<div class="dec-player-grid" style="--dec-player-count:${Math.min(4,ordered.length)}">${ordered.map(x=>{
+  const r=rank(x),badges=awards(x),medal=r===1?'🥇':r===2?'🥈':r===3?'🥉':r===4?'<span class="dec-iron-medal" title="Jernmedalje" aria-label="Jernmedalje">4</span>':'';
+  return `<article class="dec-player-card${r===1?' dec-player-champion':''}" aria-label="${esc(displayName(x.player))}, placering ${r}"><div class="dec-card-header"><span class="dec-card-place">${medal} ${r}. plads</span><span class="dec-card-snow" aria-hidden="true">❄</span></div><div class="dec-card-player">${avatar(x.player)}<h3>${esc(displayName(x.player))}</h3></div><div class="dec-card-points"><small>Point pr. kamp</small><strong>${f(x.ppg)}</strong></div><div class="dec-card-stats">${stat('Kampe',n(x.games))}${stat('Sejre',n(x.wins))}${stat('Uafgjorte',n(x.draws))}${stat('Sejr %',f(100*x.winrate,1)+' %')}${stat('Mål +',n(x.gf))}${stat('Mål −',n(x.ga))}${stat('Målforskel',n(x.gf-x.ga))}${stat('Mål/kamp',f(x.attack))}${stat('Mål imod/kamp',f(x.defence))}</div><div class="dec-card-trophies">${stat('Turneringer',n(x.played))}${stat('🏆 Titler',n(x.titles))}${stat('Turneringssejr %',x.known?f(100*x.titles/x.known,1)+' %':'—')}</div>${badges.length?`<div class="dec-card-awards">${badges.map(b=>`<span>${esc(b)}</span>`).join('')}</div>`:''}</article>`;
+ }).join('')}</div>`:'<p class="note">Ingen registrerede decemberkampe under de valgte filtre.</p>';
+ const sortControls=ordered.length?`<label class="field">Sortér efter<select id="ko2DecemberSort" onchange="window.ko2DecemberSort=this.value;window.ko2DecemberDirection=['player','defence','ga'].includes(this.value)?'asc':'desc';render()">${sortOptions.map(([k,label])=>`<option value="${k}" ${k===key?'selected':''}>${esc(label)}</option>`).join('')}</select></label><button type="button" class="dec-sort-direction" onclick="window.ko2DecemberDirection=window.ko2DecemberDirection==='asc'?'desc':'asc';render()" aria-label="Skift sorteringsretning">${ascending?'↑ Stigende':'↓ Faldende'}</button>`:'';
+ return `<section class="panel dec-panel" aria-label="Decemberstatistik"><div class="dec-heading"><div><h2>❄ December · historisk rangliste</h2><p class="note">${n(games.length)} kampe · ${n(ts.length)} turneringer · ${current||'Alle decembermåneder'} · valgte filtre</p></div><div class="dec-card-controls"><label class="field">Decemberår<select id="ko2DecemberYear" onchange="window.ko2DecemberYear=this.value;render()"><option value="" ${!current?'selected':''}>Alle år</option>${years.map(y=>`<option value="${esc(y)}" ${y===current?'selected':''}>${esc(y)}</option>`).join('')}</select></label>${sortControls}</div></div>${cards}<p class="note dec-note">Placeringerne beregnes efter point pr. kamp (3 for sejr, 1 for uafgjort). Delte placeringer ved samme gennemsnit. Turneringssejre følger registreret vinder og deltagelse i de filtrerede kampe; sejr % for turneringer beregnes af deltagelser med kendt vinder. Testkampe medregnes ikke.</p></section>`;
 }
 
 function overview(ms,tours){
@@ -3208,5 +3223,36 @@ html[data-ko2-theme="retro"] .v2-year-box{background:#10104b}
 html[data-ko2-theme="retro"] .scoreheat-cell{background:var(--cell-bg)!important;color:var(--cell-fg)!important}
 @media(max-width:850px){.scoreheat-layout{grid-template-columns:1fr}.scoreheat-match-list{max-height:320px}}
 @media(max-width:500px){.scoreheat-plot{min-width:calc(54px + var(--scoreheat-cols)*29px)}.scoreheat-grid{grid-template-columns:22px repeat(var(--scoreheat-cols),minmax(27px,1fr))}.scoreheat-cell{font-size:11px}.scoreheat-most strong{font-size:24px}}
+</style>
+<style id="hof-december-player-cards">
+.dec-card-controls{display:flex;align-items:end;gap:8px;flex-wrap:wrap}
+.dec-card-controls .field{min-width:0}
+.dec-sort-direction{white-space:nowrap}
+.dec-player-grid{display:grid;grid-template-columns:repeat(var(--dec-player-count),minmax(0,1fr));gap:13px;align-items:stretch}
+.dec-player-card{position:relative;min-width:0;display:flex;flex-direction:column;gap:10px;padding:13px;border:1px solid #8a7950;border-radius:13px;overflow:hidden;background:radial-gradient(circle at 12px 16px,#fff2 0 1px,transparent 2px) 0 0/76px 77px,radial-gradient(circle at 35px 48px,#fff1 0 1px,transparent 2px) 0 0/113px 107px,linear-gradient(145deg,#244634,#132c21 56%,#201a19);box-shadow:0 6px 15px #0004}
+.dec-player-champion{border:2px solid #d5aa60;background:radial-gradient(circle at 12px 16px,#fff3 0 1px,transparent 2px) 0 0/76px 77px,radial-gradient(circle at 35px 48px,#fff2 0 1px,transparent 2px) 0 0/113px 107px,linear-gradient(145deg,#592a32,#2b3024 52%,#1b2c21);box-shadow:0 0 22px #d5aa6022}
+.dec-card-header{display:flex;align-items:center;justify-content:space-between;gap:5px}
+.dec-card-place{font-size:11px;font-weight:800;letter-spacing:.04em;color:#ffe1a0}
+.dec-iron-medal{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;width:15px;height:15px;border-radius:50%;border:1px solid #b2bec6;background:#64737c;color:#fff;font-size:9px;font-weight:800;margin-right:2px}
+.dec-card-snow{color:#d8eadd;font-size:17px}
+.dec-card-player{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;padding:0 4px;min-width:0}
+.dec-card-player .player-avatar{width:clamp(52px,6.2vw,80px);height:clamp(52px,6.2vw,80px);border:2px solid #c7a361;border-radius:50%;object-fit:cover;flex-shrink:0;box-shadow:0 3px 12px #0005}
+.dec-card-player h3{margin:0;font-size:17px;overflow-wrap:anywhere;color:#f8edcf!important}
+.dec-card-points{display:flex;flex-direction:column;align-items:center;gap:2px;padding:9px 5px;border-top:1px solid #d4ae6540;border-bottom:1px solid #d4ae6540}
+.dec-card-points small{color:#e2d3b2;font-size:11px}
+.dec-card-points strong{font-size:clamp(28px,3vw,39px);line-height:1.04;color:#ffe0a0;font-variant-numeric:tabular-nums}
+.dec-card-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+.dec-card-stat{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:5px;min-width:0;text-align:center;padding:7px 3px;border:1px solid #aebaa32b;border-radius:7px;background:#07170e44}
+.dec-card-stat small{font-size:10px;color:#c5d5c9;overflow-wrap:anywhere;line-height:1.15}
+.dec-card-stat b{font-size:clamp(12px,1.4vw,16px);color:#eff9ee;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.dec-card-trophies{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+.dec-card-trophies .dec-card-stat{background:#a8792920;border-color:#bf9d5448}
+.dec-card-trophies .dec-card-stat b{color:#ffdc91}
+.dec-card-awards{display:flex;flex-wrap:wrap;justify-content:center;gap:4px;margin-top:auto;padding-top:3px}
+.dec-card-awards span{font-size:10px;color:#ffdf9a;border:1px solid #bb9459;border-radius:5px;background:#542b35b0;padding:4px 6px;font-weight:700;overflow-wrap:anywhere}
+html[data-ko2-theme="retro"] .dec-player-card{background:#163b28;border-color:#bdac73;border-radius:4px}
+html[data-ko2-theme="retro"] .dec-player-champion{background:#502b35;border-color:#f6cb73}
+@media(max-width:1050px){.dec-player-grid{grid-template-columns:repeat(min(2,var(--dec-player-count)),minmax(0,1fr))}}
+@media(max-width:490px){.dec-player-grid{grid-template-columns:1fr}.dec-card-controls{width:100%}.dec-player-card{padding:14px}.dec-card-player .player-avatar{width:72px;height:72px}.dec-card-stat b{font-size:17px}}
 </style>
 </body></html>
